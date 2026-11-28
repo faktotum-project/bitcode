@@ -19,6 +19,8 @@ import { closeProcesses } from "./processes.mjs";
 import { loadSkills, contextPrompt, contextStats, compactContext } from "./context.mjs";
 import { savePlan, latestPlan } from "./plans.mjs";
 import { isMutating } from "./runtime.mjs";
+import { requiresPaymentApproval } from "./tool-effects.mjs";
+export { requiresPaymentApproval };
 import { closeMcpConnections, mcpTools } from "./mcp.mjs";
 import { closeWavelength, wavelengthTools } from "./wavelength/tools.mjs";
 import { emit } from "./hooks.mjs";
@@ -46,7 +48,7 @@ import { recoverFinanceLock } from "./finance/store.mjs";
 import { loadCommands, expandCommand } from "./commands.mjs";
 import { loadAgents, findAgent, agentsDir } from "./agents.mjs";
 import { expandMentions } from "./mentions.mjs";
-import { readLine, question, closeInput, setInputDriver } from "./tui.mjs";
+import { readLine, question, closeInput, setInputDriver, readSecret } from "./tui.mjs";
 import { createPresenter, fullscreenSupported } from "./tui/presenter.mjs";
 import {
   saveSession,
@@ -164,6 +166,7 @@ Usage:
   bitcode doctor                     print a diagnostics report
   bitcode desktop                    open the bitcode desktop app, if installed
   bitcode wallet seed                reveal the wallet's mnemonic (human only)
+  bitcode wallet import              restore a wallet from a recovery phrase (human only)
   bitcode finance status             show protected signet/testnet proposals
   bitcode finance policy <payment> <daily> <fee> <reserve>  set limits in sats
   bitcode finance prepare <address> <sats> [sat/vB]         prepare a proposal
@@ -385,7 +388,7 @@ async function walletCommand(sub, config) {
 
   if (sub === "seed") {
     if (!w.exists()) {
-      out(t.danger(`no ${ctx.name} wallet at ${w.file}. Run the agent's wallet_create tool first.`));
+      out(t.danger(`no ${ctx.name} wallet at ${w.file}. Ask the agent to run wallet_create, or restore one with bitcode wallet import.`));
       process.exit(1);
     }
     out(t.danger("This reveals your wallet's secret recovery phrase."));
@@ -407,8 +410,20 @@ async function walletCommand(sub, config) {
     return;
   }
 
+  if (sub === "import") {
+    if (!process.stdin.isTTY) throw new Error("bitcode wallet import needs an interactive terminal");
+    if (w.exists()) throw new Error(`a ${ctx.name} wallet already exists at ${w.file}; move it away before importing another seed`);
+    out(t.faint(`Restoring a ${ctx.name} wallet. The recovery phrase stays in this terminal and is never shown to the agent.`));
+    const mnemonic = await readSecret({ prompt: "Recovery phrase (12-24 words): " });
+    if (!mnemonic) { out(t.faint("aborted")); return; }
+    const r = w.importMnemonic(mnemonic.toLowerCase().split(/\s+/).join(" "));
+    out(t.ok(`wallet restored for ${ctx.name}`));
+    out(`file ${r.file}\naddress[0] ${r.address0}`);
+    return;
+  }
+
   out(t.danger(`unknown wallet subcommand: ${sub || "(none)"}`));
-  out(t.faint("usage: bitcode wallet seed"));
+  out(t.faint("usage: bitcode wallet seed | bitcode wallet import"));
   process.exit(1);
 }
 
@@ -717,8 +732,6 @@ function printTurnSummary(files = []) {
 
 // ---- one-shot ----
 
-const FINANCIAL_TOOLS = new Set(["wallet_send", "btc_broadcast", "bitcoin_rpc", "ln_invoice_pay", "taproot_asset_send", "cashu_melt", "cashu_send", "cashu_pay_request", "cj_wallet_drain"]);
-export function requiresPaymentApproval(tool) { return tool.financial === true || FINANCIAL_TOOLS.has(tool.name); }
 function printData(value, opts = {}) { out(JSON.stringify(value, null, opts.json ? 0 : 2)); }
 async function withInterrupt(work) {
   const controller = new AbortController();

@@ -69,7 +69,8 @@ export function lightningTools(lnCfg) {
     },
     {
       name: "ln_invoice_create",
-      mutating: false,
+      mutating: true,
+      effect: "node-state",
       description: "Create a Lightning invoice to receive a payment. amount_sats in satoshis.",
       parameters: {
         type: "object",
@@ -88,6 +89,7 @@ export function lightningTools(lnCfg) {
     {
       name: "ln_invoice_pay",
       mutating: true,
+      effect: "value-moving",
       description: "Pay a BOLT11 Lightning invoice from the connected node's channels. Irreversible once sent — confirm amount and destination with the user first.",
       parameters: {
         type: "object",
@@ -127,6 +129,7 @@ export function lightningTools(lnCfg) {
       {
         name: "taproot_asset_send",
         mutating: true,
+        effect: "value-moving",
         description: "Send Taproot Assets to one or more encoded Taproot Asset addresses. Irreversible once sent — confirm asset, amount, and destination with the user first.",
         parameters: {
           type: "object",

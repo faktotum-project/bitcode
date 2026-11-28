@@ -10,7 +10,7 @@ import { loadConfig, saveConfig, resolveModel, allProviders } from '../../src/co
 import { MCP_CATALOG } from './catalog.mjs';
 import { localInventory, KNOWN_RUNTIMES, bestLocalModel, runtimeProvider } from '../../src/local-inventory.mjs';
 import { createMemoryProbe } from '../../src/local-memory.mjs';
-import { isLocalProvider, discoverLocalModels, describeLocalModel, localSetupHint } from '../../src/local-models.mjs';
+import { isLocalProvider, isLoopbackProvider, discoverLocalModels, describeLocalModel, localSetupHint } from '../../src/local-models.mjs';
 import { providerModels } from '../../src/model-catalog.mjs';
 import { loadCommands, expandCommand } from '../../src/commands.mjs';
 import { savePlan, latestPlan, listPlans } from '../../src/plans.mjs';
@@ -185,7 +185,7 @@ export function createController({ home, appDir, agents = [], emit = () => {}, s
     const t = resolveModel({ cliModel: spec || undefined, config: config() });
     const key = secrets.get(t.providerName); if (key) { t.apiKey = key; redactor.add(key); }
     if (t.apiKey) redactor.add(t.apiKey);
-    return { ...t, locality: isLocalProvider(t.provider) ? 'local' : 'cloud' };
+    return { ...t, locality: isLoopbackProvider(t.provider) ? 'local' : 'cloud' };
   };
   // Default: explicit desktop setting, then the CLI config/env, then the best
   // local model this machine is serving and can hold in memory.
@@ -691,7 +691,7 @@ export function createController({ home, appDir, agents = [], emit = () => {}, s
       if (key === 'maxLocal') { local.limit = value; local.pump(); }
       return settings;
     },
-    'models.list': () => Object.entries(allProviders(config())).map(([name, p]) => ({ name, defaultModel: p.defaultModel || null, locality: isLocalProvider(p) ? 'local' : 'cloud',
+    'models.list': () => Object.entries(allProviders(config())).map(([name, p]) => ({ name, defaultModel: p.defaultModel || null, locality: isLoopbackProvider(p) ? 'local' : 'cloud',
       hasKey: !!(secrets.get(name) || (p.keyEnv && process.env[p.keyEnv]) || p.apiKey) || isLocalProvider(p) })),
     'model.describe': ({ spec }) => describeModel(spec),
     'commands.list': ({ projectId } = {}) => listCommands(projectId ? project(projectId).root : null),

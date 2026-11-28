@@ -227,6 +227,16 @@ first, mutations run sequentially, and later reads observe the updated state.
 Unknown mutation metadata defaults to requiring approval. Mutating tools are
 never automatically retried, including payments whose response was lost.
 
+Each tool declares an `effect`: `read` (observes only), `local-write`
+(files, processes, local wallet files), `node-state` (creates state on a
+node or mint without moving value, such as an invoice or a mint quote) or
+`value-moving` (can move funds). Tools that only set `mutating` keep working:
+`mutating: false` means `read`, anything else `local-write`, and
+`financial: true` means `value-moving`. Every effect other than `read`
+goes through the approval handler; a run that has no approval handler (an
+embedding that forgets to pass one, for example) denies those calls instead of
+running them.
+
 The default `code` profile exposes coding, file, Git, process, workspace,
 subagent and configured MCP/plugin tools. It is selected unless the project
 has explicit Bitcoin configuration/dependency signals; a README mention alone
@@ -245,6 +255,21 @@ rejects those financial tools unless `--allow-payments` was explicitly passed.
 Plugins can mark their tools `financial: true` to use the same gate. This gate
 is tool policy, not an OS sandbox: shell commands and trusted plugins can
 access the user's machine and must only perform authorized work.
+
+Commands started by `bash` and `exec_command` do not inherit credentials:
+every provider's `keyEnv` and any variable whose name contains `API_KEY`,
+`TOKEN`, `SECRET`, `PASSWORD`, `PASSPHRASE`, `CREDENTIAL`,
+`PRIVATE_KEY`, `MACAROON`, `MNEMONIC` or `SEED` is removed from their
+environment. List names a command really needs in `shell.envPassthrough`
+(for example `["NPM_TOKEN"]`); provider keys are removed even when listed.
+`SSH_AUTH_SOCK` is kept, so Git over SSH keeps working.
+
+Tool results pass through a redaction step before the model, hooks, the
+interface or a saved session sees them. It replaces private keys (WIF,
+extended `xprv`/`tprv` keys, PEM blocks), runs of twelve or more BIP39 words,
+common API credential formats and passwords embedded in URLs with a
+`[redacted …]` marker. A file that contains such a value can still be edited
+around it, but the agent cannot read the value itself.
 
 Subagents inherit approvals, cancellation, read-only restrictions and a shared
 total tool-call budget. They cannot recursively delegate. `/plan` and
@@ -508,6 +533,14 @@ adapter matches the vendored CLI's mint/send/melt/restore/request arguments,
 uses argument arrays instead of a shell, and redacts proof secrets when listing.
 Wavelength requires `waved` and `wavecli` and currently exposes read-only tools.
 CoinJoin round execution and Wavelength spending remain unimplemented.
+
+`bitcoin_rpc` forwards only read-only Bitcoin Core methods (chain, block,
+mempool, network, mining and fee queries, and decoding such as `decodepsbt` or
+`testmempoolaccept`). Wallet, key, send, broadcast and node-control methods are
+refused. `wallet_create` creates a wallet and never returns or accepts a
+recovery phrase, and it never overwrites an existing wallet. Back up the seed
+with `bitcode wallet seed` and restore one with `bitcode wallet import`; both
+run only in an interactive terminal, where the phrase never reaches the agent.
 
 No test sends real funds. The automated suite uses local model/MCP/HTTP servers,
 real file/process operations and command fixtures for optional binaries. Live
