@@ -5,6 +5,7 @@
 import { callModel, isRetryable } from "./providers.mjs";
 import { validateArgs, formatResult, isMutating, throwIfAborted, wait, withToolContext } from "./runtime.mjs";
 import { createRunContext, observe, toolSummary } from "./runtime/events.mjs";
+import { isReadOnlyTool, VALUE_MOVING_TOOL_NAMES } from "./tool-effects.mjs";
 
 const MAX_STEPS = 50;
 
@@ -119,9 +120,8 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
   limits = { ...DEFAULT_LIMITS, ...limits };
   signal ??= context?.signal;
   context = createRunContext({ ...context, signal });
-  // Read-only investigations cannot delegate or create invoices, even when a
-  // legacy adapter labels such operations as non-mutating.
-  const available = readOnly ? tools.filter(t => !isMutating(t) && !["subagent", "ln_invoice_create"].includes(t.name)) : tools;
+  // Read-only investigations only get tools whose effect is "read", and never delegate.
+  const available = readOnly ? tools.filter(t => isReadOnlyTool(t) && t.name !== "subagent") : tools;
   const schemas = available.map(t => ({ name: t.name, description: t.description || t.name, parameters: t.parameters || { type: "object", properties: {} } }));
   const started = performance.now();
   let outcome = "error";
@@ -174,7 +174,7 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
           // Keep financial requests fail-closed even when a coding profile does
           // not expose the wallet tool at all. This avoids turning an accidental
           // payment request into a capability-discovery oracle.
-          if (!tool && /^(wallet_send|btc_broadcast|bitcoin_rpc|ln_invoice_pay|taproot_asset_send|cashu_(melt|send|pay_request)|cj_wallet_drain)$/.test(tc.name)) throw new Error("tool call denied by the user");
+          if (!tool && VALUE_MOVING_TOOL_NAMES.has(tc.name)) throw new Error("tool call denied by the user");
           if (!tool) throw new Error(`unknown or unavailable tool "${tc.name}"`);
           validateArgs(tool, tc.args ?? {});
           state.totalToolCalls++;

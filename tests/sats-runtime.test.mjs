@@ -464,7 +464,7 @@ test("shared stages, safe external-file summaries and isolated async observers",
 
 test("read-only schema excludes invoice creation and delegation regardless of adapter labels", async () => {
   let calls = 0;
-  await runAgent({ target, messages: [], tools: [tool("ln_invoice_create", false, () => calls++), tool("subagent", false, () => calls++)], readOnly: true,
+  await runAgent({ target, messages: [], tools: [{ ...tool("ln_invoice_create", false, () => calls++), effect: "node-state" }, tool("subagent", false, () => calls++)], readOnly: true,
     callModelImpl: fake([{ toolCalls: [call("ln_invoice_create")] }, { text: "denied" }]),
   });
   assert.equal(calls, 0);

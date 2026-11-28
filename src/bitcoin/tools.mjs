@@ -91,6 +91,7 @@ export function bitcoinTools(config) {
     {
       name: "btc_broadcast",
       mutating: true,
+      effect: "value-moving",
       description: "Broadcast a raw signed transaction (hex) to the network. Returns the txid.",
       parameters: {
         type: "object",
@@ -170,6 +171,7 @@ export function bitcoinTools(config) {
     {
       name: "wallet_send",
       mutating: true,
+      effect: "value-moving",
       description:
         "Build, sign, and optionally broadcast a payment from the wallet. amount_sats in satoshis. fee_rate defaults to the 30-min estimate. Set broadcast=true to send; otherwise returns the signed raw hex.",
       parameters: {

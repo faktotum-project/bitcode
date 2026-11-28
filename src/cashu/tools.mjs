@@ -25,6 +25,7 @@ export function cashuTools(config) {
     {
       name: "cashu_mint",
       mutating: true,
+      effect: "node-state",
       description: "Mint (receive) ecash tokens by paying a BOLT11 Lightning invoice. amount in sats. Returns a quote; pay the invoice to finalise, then run cashu_mint_pending.",
       parameters: {
         type: "object",
@@ -39,6 +40,7 @@ export function cashuTools(config) {
     {
       name: "cashu_mint_pending",
       mutating: true,
+      effect: "node-state",
       description: "Claim any pending mint quotes that have been paid (run after paying the BOLT11 invoice from a cashu_mint quote).",
       parameters: { type: "object", properties: {} },
       run: async () => {
@@ -49,6 +51,7 @@ export function cashuTools(config) {
     {
       name: "cashu_melt",
       mutating: true,
+      effect: "value-moving",
       description: "Pay a BOLT11 Lightning invoice by melting (spending) ecash tokens from the wallet. Irreversible — confirm amount and destination first.",
       parameters: {
         type: "object",
@@ -63,6 +66,7 @@ export function cashuTools(config) {
     {
       name: "cashu_send",
       mutating: true,
+      effect: "value-moving",
       description: "Send ecash tokens as a token string (to be transferred out-of-band to the recipient). Amount in sats. Optional locktime_seconds locks the token until that many seconds from now.",
       parameters: {
         type: "object",
@@ -141,6 +145,7 @@ export function cashuTools(config) {
     {
       name: "cashu_create_request",
       mutating: true,
+      effect: "node-state",
       description: "Create a payment request (NUT-18) that others can pay via cashu_pay_request. Returns a request string.",
       parameters: {
         type: "object",
@@ -158,6 +163,7 @@ export function cashuTools(config) {
     {
       name: "cashu_pay_request",
       mutating: true,
+      effect: "value-moving",
       description: "Pay a payment request (NUT-18) using ecash tokens from the wallet.",
       parameters: {
         type: "object",

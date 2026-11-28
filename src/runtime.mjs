@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import Ajv from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
+import { toolEffect } from "./tool-effects.mjs";
 
 const options = { allErrors: true, strict: false, validateFormats: false, ownProperties: true };
 // ajv is CommonJS: its default import is the class at runtime, the module type for TypeScript.
@@ -25,7 +26,7 @@ export function formatResult(value, maxChars = 50_000) {
   return text.length <= maxChars ? text : text.slice(0, maxChars) + `\n[truncated ${text.length - maxChars} characters; narrow the request]`;
 }
 
-export function isMutating(tool) { return tool?.mutating !== false || tool?.financial === true; }
+export function isMutating(tool) { return toolEffect(tool) !== "read"; }
 
 export function throwIfAborted(signal) { signal?.throwIfAborted(); }
 

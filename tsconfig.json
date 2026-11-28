@@ -20,6 +20,7 @@
     "src/runtime.mjs",
     "src/permissions.mjs",
     "src/subagents.mjs",
-    "src/finance/*.mjs"
+    "src/finance/*.mjs",
+    "src/tool-effects.mjs"
   ]
 }

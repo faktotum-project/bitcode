@@ -19,6 +19,8 @@ import { closeProcesses } from "./processes.mjs";
 import { loadSkills, contextPrompt, contextStats, compactContext } from "./context.mjs";
 import { savePlan, latestPlan } from "./plans.mjs";
 import { isMutating } from "./runtime.mjs";
+import { requiresPaymentApproval } from "./tool-effects.mjs";
+export { requiresPaymentApproval };
 import { closeMcpConnections, mcpTools } from "./mcp.mjs";
 import { closeWavelength, wavelengthTools } from "./wavelength/tools.mjs";
 import { emit } from "./hooks.mjs";
@@ -717,8 +719,6 @@ function printTurnSummary(files = []) {
 
 // ---- one-shot ----
 
-const FINANCIAL_TOOLS = new Set(["wallet_send", "btc_broadcast", "bitcoin_rpc", "ln_invoice_pay", "taproot_asset_send", "cashu_melt", "cashu_send", "cashu_pay_request", "cj_wallet_drain"]);
-export function requiresPaymentApproval(tool) { return tool.financial === true || FINANCIAL_TOOLS.has(tool.name); }
 function printData(value, opts = {}) { out(JSON.stringify(value, null, opts.json ? 0 : 2)); }
 async function withInterrupt(work) {
   const controller = new AbortController();

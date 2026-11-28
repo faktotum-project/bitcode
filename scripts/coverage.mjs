@@ -9,7 +9,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 export const COVERAGE_GROUPS = [
   { name: "src", match: file => file.startsWith("src/"), min: { lines: 78, branches: 74, functions: 73 } },
-  { name: "agent core and finance", match: file => /^src\/(agent|runtime|permissions|subagents)\.mjs$|^src\/finance\//.test(file), min: { lines: 93, branches: 80, functions: 90 } },
+  { name: "agent core and finance", match: file => /^src\/(agent|runtime|permissions|subagents|tool-effects)\.mjs$|^src\/finance\//.test(file), min: { lines: 93, branches: 80, functions: 90 } },
 ];
 
 export function parseLcov(text, root = projectRoot) {
