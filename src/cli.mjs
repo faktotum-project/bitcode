@@ -330,7 +330,7 @@ export async function main(argv) {
     assertFinanceModel(target);
     const ctx = resolveNetwork(config);
     const messages = [{ role: "user", content: opts.prompt }];
-    const system = `You are bitcode's local financial proposal assistant on Bitcoin ${ctx.name}. You can inspect policy and prepare unsigned proposals only. Never claim a payment has been sent. For execution, tell the human to review and run bitcode finance execute <proposal-id> in an interactive terminal. Do not ask for seeds, keys, macaroons or credentials.`;
+    const system = `You are bitcode's local financial proposal assistant on Bitcoin ${ctx.name}${config.lightning?.lndRestUrl ? " and its test Lightning node" : ""}. You can inspect policy and prepare unsigned proposals only. Never claim a payment has been sent. For execution, tell the human to review and run bitcode finance execute <proposal-id> in an interactive terminal. Do not ask for seeds, keys, macaroons or credentials.`;
     const tools = financeAgentTools(config, root);
     const answer = await runWithInterrupt({ target, system, messages, tools, fallbacks: [], hooks: { approve: () => true }, limits: agentLimits(config), readOnly: opts.readOnly });
     if (opts.json) return printData({ status: "completed", answer, payment_status: "not_sent", model: target.spec, profile: "finance", events: messages.filter(m => m.role === "tool").map(m => ({ name: m.name, result: m.content })) }, opts);
