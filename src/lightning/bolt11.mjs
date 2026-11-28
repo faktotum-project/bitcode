@@ -10,8 +10,9 @@
 import { bech32 } from "@scure/base";
 
 const NETWORK_BY_PREFIX = { lnbc: "mainnet", lntb: "testnet", lntbs: "signet", lnbcrt: "regtest" };
-const MSAT_PER_UNIT = 1e11; // 1 "bitcoin" unit (the HRP amount) = 1e11 millisatoshi
-const MULTIPLIER = { m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12 };
+// Millisatoshi per HRP unit, as integers so "10u" is exactly 1,000,000 msat
+// (1e-6 * 1e11 in floating point is not). A pico amount must end in 0.
+const MSAT_PER_MULTIPLIER = { "": 100_000_000_000, m: 100_000_000, u: 100_000, n: 100 };
 
 // BOLT11 tagged-field type numbers (the letter and the number are NOT the
 // same value — e.g. features is letter "9" but type number 5; fallback
@@ -94,8 +95,9 @@ export function decodeBolt11(invoice) {
 
   let amountMsat = null;
   if (m[2]) {
-    const factor = m[3] ? MULTIPLIER[m[3]] : 1;
-    amountMsat = Number(m[2]) * factor * MSAT_PER_UNIT;
+    const units = Number(m[2]);
+    if (m[3] === "p" && units % 10 !== 0) throw new Error("invalid BOLT11 amount: pico-bitcoin amounts must be a multiple of 10");
+    amountMsat = m[3] === "p" ? units / 10 : units * MSAT_PER_MULTIPLIER[m[3] || ""];
   }
 
   const SIG_WORDS = 104; // 520 bits / 5
