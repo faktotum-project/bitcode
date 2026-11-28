@@ -5,6 +5,7 @@ deps/wavelength/
 .demo-archive/
 .vercel
 artifacts/
+coverage/
 .sats-build/
 desktop/dist/
 desktop/release/

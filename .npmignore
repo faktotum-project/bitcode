@@ -10,6 +10,7 @@
 .sats-build/
 artifacts/
 tests/
+coverage/
 tsconfig.json
 assets/sats/sources/
 assets/sats/*/masters/
