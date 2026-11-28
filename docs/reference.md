@@ -254,6 +254,13 @@ environment. List names a command really needs in `shell.envPassthrough`
 (for example `["NPM_TOKEN"]`); provider keys are removed even when listed.
 `SSH_AUTH_SOCK` is kept, so Git over SSH keeps working.
 
+Tool results pass through a redaction step before the model, hooks, the
+interface or a saved session sees them. It replaces private keys (WIF,
+extended `xprv`/`tprv` keys, PEM blocks), runs of twelve or more BIP39 words,
+common API credential formats and passwords embedded in URLs with a
+`[redacted …]` marker. A file that contains such a value can still be edited
+around it, but the agent cannot read the value itself.
+
 Subagents inherit approvals, cancellation, read-only restrictions and a shared
 total tool-call budget. They cannot recursively delegate. `/plan` and
 `--read-only` expose only tools classified as read-only; plugin/server trust

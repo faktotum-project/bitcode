@@ -6,6 +6,7 @@ import { callModel, isRetryable } from "./providers.mjs";
 import { validateArgs, formatResult, isMutating, throwIfAborted, wait, withToolContext } from "./runtime.mjs";
 import { createRunContext, observe, toolSummary } from "./runtime/events.mjs";
 import { isReadOnlyTool, VALUE_MOVING_TOOL_NAMES } from "./tool-effects.mjs";
+import { redactSecrets } from "./secrets.mjs";
 
 const MAX_STEPS = 50;
 
@@ -197,7 +198,7 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
           if (signal?.aborted) toolOutcome = "cancelled";
           result = `ERROR: ${signal?.aborted ? "cancelled; inspect state before retrying" : err.message}`;
         }
-        results[i] = formatResult(result, limits.maxResultChars);
+        results[i] = redactSecrets(formatResult(result, limits.maxResultChars));
         observe(context, "tool.finished", { ...publicTool, outcome: toolOutcome, durationMs: performance.now() - toolStarted });
         await hooks.onToolEnd?.(tc, results[i], { outcome: toolOutcome, text: results[i] });
       };
