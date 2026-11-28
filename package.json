@@ -22,7 +22,7 @@
     "lint": "node scripts/lint.mjs",
     "build:cdk": "bash scripts/build-cdk.sh",
     "build:wavelength": "bash scripts/build-wavelength.sh",
-    "check": "npm run lint && npm run check:brand && npm test",
+    "check": "npm run lint && npm run typecheck && npm run check:version && npm run check:brand && npm run test:coverage",
     "build:brand": "node brand/build.mjs",
     "check:brand": "node brand/build.mjs --check",
     "doctor": "node bitcode.mjs doctor",

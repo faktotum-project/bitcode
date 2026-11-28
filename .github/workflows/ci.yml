@@ -20,7 +20,9 @@ jobs:
       # scripts; the test suite does not need them (tools spawn them at runtime).
       - run: npm ci --ignore-scripts
       - run: npm run lint
-      - run: npm test
+      - run: npm run typecheck
+      - run: npm run check:version
+      - run: npm run test:coverage
 
   sats-browser:
     runs-on: ubuntu-latest
