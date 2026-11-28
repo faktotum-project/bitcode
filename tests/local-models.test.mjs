@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ollamaBaseURL, allProviders, resolveModel } from "../src/config.mjs";
-import { discoverLocalModels, isLocalProvider, listLocalModels, pickLocalModel } from "../src/local-models.mjs";
+import { discoverLocalModels, isLocalProvider, isLoopbackProvider, listLocalModels, pickLocalModel } from "../src/local-models.mjs";
 import { callModel } from "../src/providers.mjs";
 import { handleSlash } from "../src/cli.mjs";
 
@@ -231,4 +231,13 @@ test("offline inference errors provide the right startup hint for each local ser
       return true;
     });
   }
+});
+
+test("a local label is not enough for loopback locality", () => {
+  assert.equal(isLoopbackProvider({ api: "openai", baseURL: "http://gpu-box:8080/v1", local: true }), false);
+  assert.equal(isLoopbackProvider({ api: "openai", baseURL: "http://192.168.1.20:11434/v1", local: true }), false);
+  assert.equal(isLoopbackProvider({ api: "openai", baseURL: "http://127.0.0.2:1234/v1", local: true }), true);
+  assert.equal(isLoopbackProvider({ api: "openai", baseURL: "http://localhost:11434/v1" }), true);
+  assert.equal(isLoopbackProvider({ api: "openai", baseURL: "http://[::1]:11434/v1" }), true);
+  assert.equal(isLoopbackProvider({ api: "openai", baseURL: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY" }), false);
 });
