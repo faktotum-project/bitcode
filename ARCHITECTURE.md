@@ -81,20 +81,22 @@ No QVAC, RGB, WDK, economic policy, financial proposal store or dedicated financ
 
 ## 4. Current security boundaries and gaps
 
+The Status column records progress against `docs/plans/main-update.md` phase 1; update it in the commit that closes or narrows a row.
+
 The current safety model combines tool metadata, CLI prompts, scoped file helpers, optional shell sandboxing and instructions. It does not yet provide the complete financial boundary described in the mission.
 
-| Priority | Evidence | Required correction in later implementation |
-| --- | --- | --- |
-| Blocking | `runAgent` checks `hooks.approve` only when present | Deny financial execution when the trusted approval authority is missing; protect the executor/signer as well as the UI |
-| Blocking | CLI `requiresPaymentApproval` defeats `--yolo`, but one-shot `--allow-payments` authorizes financial tools wholesale | No blanket approval in Financial Safe Mode; reject unattended signing without a reviewed, transaction-bound approval |
-| Blocking | Shell children inherit environment; unsandboxed processes run with user access; plugins execute arbitrary JS in-process | Keep signing secrets outside the agent's accessible capabilities; an in-process module boundary is insufficient against arbitrary code |
-| Blocking | `bitcoin_rpc` passes arbitrary methods; `wallet_create` accepts mnemonic arguments | Restrict financial RPC capabilities; move seed import/reveal to a protected human-only path |
-| Blocking | Tool arguments, formatted results and exception text enter conversation/hooks/session state | Apply safe projections before observers, persistence and model requests; prevent secret ingress, not just known-key redaction |
-| Blocking | Provider fallback, model switching, session resume and compaction can reuse context | Establish local-only restrictions before the first financial prompt and retain them across every inference path |
-| High | `isLocalProvider` trusts `local: true`; extensions and web tools can communicate externally | Validate allowed inference endpoints/runtime and restrict egress; a provider label is not evidence of locality |
-| High | Approval precedes `wallet_send` preparation; displayed arguments can omit calculated fees | Prepare and verify a concrete proposal before human review and signing |
-| High | `ln_invoice_create` is marked `mutating: false` despite creating node state | Separate read-only, local preparation and value-moving actions; `/plan` must not gain unintended side effects |
-| High | Coding checkpoints can include application state if stored inside the workspace | Keep secrets and financial state outside generic snapshot/undo paths; rollback must not resurrect approval or spending allowance |
+| Priority | Evidence | Required correction in later implementation | Status |
+| --- | --- | --- | --- |
+| Blocking | `runAgent` checks `hooks.approve` only when present | Deny financial execution when the trusted approval authority is missing; protect the executor/signer as well as the UI | Open |
+| Blocking | CLI `requiresPaymentApproval` defeats `--yolo`, but one-shot `--allow-payments` authorizes financial tools wholesale | No blanket approval in Financial Safe Mode; reject unattended signing without a reviewed, transaction-bound approval | Open: legacy tools; the separate `bitcode finance` path has no blanket approval |
+| Blocking | Shell children inherit environment; unsandboxed processes run with user access; plugins execute arbitrary JS in-process | Keep signing secrets outside the agent's accessible capabilities; an in-process module boundary is insufficient against arbitrary code | Open |
+| Blocking | `bitcoin_rpc` passes arbitrary methods; `wallet_create` accepts mnemonic arguments | Restrict financial RPC capabilities; move seed import/reveal to a protected human-only path | Open |
+| Blocking | Tool arguments, formatted results and exception text enter conversation/hooks/session state | Apply safe projections before observers, persistence and model requests; prevent secret ingress, not just known-key redaction | Open |
+| Blocking | Provider fallback, model switching, session resume and compaction can reuse context | Establish local-only restrictions before the first financial prompt and retain them across every inference path | Partial: `--finance` disables fallback and transcripts; other sessions open |
+| High | `isLocalProvider` trusts `local: true`; extensions and web tools can communicate externally | Validate allowed inference endpoints/runtime and restrict egress; a provider label is not evidence of locality | Open |
+| High | Approval precedes `wallet_send` preparation; displayed arguments can omit calculated fees | Prepare and verify a concrete proposal before human review and signing | Partial: `bitcode finance` prepares before review; legacy `wallet_send` open |
+| High | `ln_invoice_create` is marked `mutating: false` despite creating node state | Separate read-only, local preparation and value-moving actions; `/plan` must not gain unintended side effects | Open |
+| High | Coding checkpoints can include application state if stored inside the workspace | Keep secrets and financial state outside generic snapshot/undo paths; rollback must not resurrect approval or spending allowance | Not re-checked |
 
 The shell sandbox currently uses Bubblewrap for full-auto, with network isolation and a masked `/home`; if unavailable the CLI downgrades to auto-edit. It is not enabled for every execution path, does not provide a clean secret-free environment, and does not sandbox in-process plugins. File helpers enforce workspace boundaries, but `@path` inclusion uses a separate path-reading implementation. Inspect both, along with credentials stored inside the workspace.
 
