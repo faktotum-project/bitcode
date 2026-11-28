@@ -22,7 +22,7 @@ test("CLI parsing handles flags, literal arguments and rejects typos", () => {
   for (const args of [["--oops"], ["--model"], ["--print"], ["--max-steps", "1.5"], ["--json"]]) assert.throws(() => parseArgs(args));
 });
 test("financial approval requirements are independent of --yolo", () => {
-  assert.equal(requiresPaymentApproval({ name: "wallet_send" }), true);
+  assert.equal(requiresPaymentApproval({ name: "btc_broadcast" }), true);
   assert.equal(requiresPaymentApproval({ name: "custom_pay", financial: true }), true);
   assert.equal(requiresPaymentApproval({ name: "read_file" }), false);
 });
@@ -96,7 +96,7 @@ test("CLI one-shot Responses executes a real file tool, saves and resumes the tr
 
 test("CLI one-shot refuses financial tool execution and returns rejection to the model", async t => {
   const home = mkdtempSync(path.join(os.tmpdir(), "bc-money-"));
-  const { url, requests } = await modelServer(t, (_r, round) => round === 1 ? [{ type: "function_call", id: "fc_1", call_id: "c1", name: "wallet_send", arguments: '{"to":"test","amount_sats":100}' }] : answer("approval required"));
+  const { url, requests } = await modelServer(t, (_r, round) => round === 1 ? [{ type: "function_call", id: "fc_1", call_id: "c1", name: "btc_broadcast", arguments: '{"hex":"00"}' }] : answer("approval required"));
   writeFileSync(path.join(home, "config.json"), JSON.stringify({ model: "mock/m", providers: { mock: { api: "responses", baseURL: url } } }));
   const { stdout } = await run(process.execPath, [entry, "--json", "--yolo", "-p", "send"], { env: { ...process.env, BITCODE_HOME: home, BITCODE_MODEL: "" }, timeout: 10000 });
   assert.match(JSON.parse(stdout).events[0].result, /denied/);

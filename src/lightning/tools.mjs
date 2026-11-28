@@ -8,6 +8,9 @@
 import { lnd } from "./lnd.mjs";
 import { tapd } from "./tapd.mjs";
 import { decodeBolt11 } from "./bolt11.mjs";
+import { prepareProposal } from "../finance/engine.mjs";
+import { createLightningRail } from "../finance/rails/lightning.mjs";
+import { proposalText } from "../finance/review.mjs";
 
 export const bolt11Tool = {
   name: "ln_decode_invoice",
@@ -29,7 +32,7 @@ export const bolt11Tool = {
   },
 };
 
-export function lightningTools(lnCfg) {
+export function lightningTools(lnCfg, { root = process.cwd() } = {}) {
   const node = lnd(lnCfg.lnd);
   const tap = lnCfg.tapd ? tapd(lnCfg.tapd) : null;
 
@@ -89,26 +92,18 @@ export function lightningTools(lnCfg) {
     {
       name: "ln_invoice_pay",
       mutating: true,
-      effect: "value-moving",
-      description: "Pay a BOLT11 Lightning invoice from the connected node's channels. Irreversible once sent — confirm amount and destination with the user first.",
+      description: "Prepare a proposal to pay a BOLT11 invoice from the connected node (test networks only). It checks the invoice with the node and reserves the amount plus an approved fee maximum under the spending policy, but pays nothing: a person reviews and pays it with `bitcode finance execute <id>`. max_fee_sats overrides the default fee limit.",
       parameters: {
         type: "object",
         properties: {
           invoice: { type: "string" },
-          fee_limit_sat: { type: "number" },
-          timeout_seconds: { type: "number" },
+          max_fee_sats: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
         },
         required: ["invoice"],
+        additionalProperties: false,
       },
-      run: async ({ invoice, fee_limit_sat, timeout_seconds }) => {
-        const r = await node.payInvoice({ paymentRequest: invoice, feeLimitSat: fee_limit_sat, timeoutSeconds: timeout_seconds });
-        const status = r.status || r.result?.status;
-        if (status && status !== "SUCCEEDED") {
-          return `payment ${status.toLowerCase()}${r.failure_reason ? `: ${r.failure_reason}` : ""}`;
-        }
-        const p = r.result || r;
-        return `payment sent\npreimage ${p.payment_preimage}\nfee ${p.fee_sat ?? p.fee_msat / 1000} sats`;
-      },
+      run: async ({ invoice, max_fee_sats }) =>
+        proposalText(await prepareProposal(createLightningRail({ lndImpl: node }), {}, { invoice, maxFeeSats: max_fee_sats }, { root })),
     },
   ];
 

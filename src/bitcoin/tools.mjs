@@ -5,6 +5,8 @@ import { esplora } from "./esplora.mjs";
 import { bitcoinRpc } from "./rpc.mjs";
 import { wallet } from "./wallet.mjs";
 import { Address } from '@scure/btc-signer';
+import { prepareBitcoin } from "../finance/bitcoin.mjs";
+import { proposalText } from "../finance/review.mjs";
 
 const btcOf = (sats) => (Number(sats) / 1e8).toFixed(8) + " BTC";
 
@@ -29,7 +31,7 @@ export function assertReadOnlyRpc(method) {
   return method.toLowerCase();
 }
 
-export function bitcoinTools(config) {
+export function bitcoinTools(config, { root = process.cwd() } = {}) {
   const ctx = resolveNetwork(config);
   const api = esplora(ctx.esploraUrl);
   const w = wallet(ctx);
@@ -187,33 +189,20 @@ export function bitcoinTools(config) {
     {
       name: "wallet_send",
       mutating: true,
-      effect: "value-moving",
       description:
-        "Build, sign, and optionally broadcast a payment from the wallet. amount_sats in satoshis. fee_rate defaults to the 30-min estimate. Set broadcast=true to send; otherwise returns the signed raw hex.",
+        "Prepare an on-chain payment proposal from the wallet (test networks with a local Esplora only). It reserves the inputs and the budget under the spending policy but signs and sends nothing: a person reviews and pays it with `bitcode finance execute <id>`. amount_sats in satoshis; fee_rate defaults to the 30-min estimate.",
       parameters: {
         type: "object",
         properties: {
           to: { type: "string" },
           amount_sats: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
           fee_rate: { type: "number", exclusiveMinimum: 0 },
-          broadcast: { type: "boolean" },
         },
         required: ["to", "amount_sats"],
+        additionalProperties: false,
       },
-      run: async ({ to, amount_sats, fee_rate, broadcast = false }) => {
-        let rate = fee_rate;
-        if (rate == null) {
-          const f = await api.feesRecommended();
-          rate = f.halfHourFee || f.economyFee || 1;
-        }
-        const r = await w.send({ to, amountSats: amount_sats, feeRate: rate, broadcast });
-        let s =
-          `${r.broadcast ? "SENT" : "signed (not broadcast)"} on ${r.network}\n` +
-          `to ${r.to}\namount ${r.amountSats} sats · fee ${r.feeSats} sats (${r.feeRate} sat/vB) · vsize ${r.vsize}\n` +
-          `inputs ${r.inputs} · change ${r.changeSats} sats\ntxid ${r.txid}`;
-        s += r.broadcastTxid ? `\nbroadcast txid ${r.broadcastTxid}` : `\nraw hex: ${r.hex}`;
-        return s;
-      },
+      run: async ({ to, amount_sats, fee_rate }) =>
+        proposalText(await prepareBitcoin(config, { to, amountSats: amount_sats, feeRate: fee_rate, root })),
     },
   ];
 }
