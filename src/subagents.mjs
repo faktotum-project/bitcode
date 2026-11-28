@@ -1,3 +1,4 @@
+// @ts-check
 import { runAgent } from "./agent.mjs";
 import { findAgent } from "./agents.mjs";
 import { toolsForAgent } from "./sats/policy.mjs";

@@ -1,3 +1,4 @@
+// @ts-check
 // The agentic loop: call the model, run any requested tools, feed results back,
 // repeat until the model returns a final text answer with no tool calls.
 
@@ -7,6 +8,9 @@ import { createRunContext, observe, toolSummary } from "./runtime/events.mjs";
 
 const MAX_STEPS = 50;
 
+/**
+ * @param {{ profile?: string, network?: string, lightning?: boolean, project?: { root?: string, commands?: { command: string }[] } }} [options]
+ */
 export function systemPrompt({ profile = "code", network = "signet", lightning = false, project } = {}) {
   if (profile === "rgb") return rgbSystemPrompt();
   const coding = [
@@ -92,6 +96,25 @@ export function agentLimits(config = {}) {
   }));
 }
 
+/**
+ * @typedef {object} AgentHooks
+ * @property {(toolCall: any, tool: any, options: { signal?: AbortSignal }) => unknown} [approve]
+ * @property {(piece: string) => void} [onDelta]
+ * @property {(text: string) => void} [onAssistantEnd]
+ * @property {(messages: any[]) => unknown} [onCheckpoint]
+ * @property {() => unknown} [onTurnEnd]
+ * @property {(usage: any) => void} [onUsage]
+ * @property {(toolCall: any) => void} [onToolStart]
+ * @property {(toolCall: any, tool: any) => unknown} [onMutation]
+ * @property {(toolCall: any, result: string, detail: { outcome: string, text: string }) => unknown} [onToolEnd]
+ * @property {(from: any, to: any, error: Error) => void} [onFallback]
+ * @property {(question: string) => unknown} [askUser]
+ */
+
+/**
+ * @param {{ target: any, messages: any[], system?: string, tools: any[], hooks?: AgentHooks, limits?: Partial<typeof DEFAULT_LIMITS>,
+ *   fallbacks?: any[], signal?: AbortSignal, state?: { totalToolCalls: number }, readOnly?: boolean, context?: any, callModelImpl?: Function }} options
+ */
 export async function runAgent({ target, messages, system, tools, hooks = {}, limits = DEFAULT_LIMITS, fallbacks = [], signal, state = { totalToolCalls: 0 }, readOnly = false, context, callModelImpl = callModel }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   signal ??= context?.signal;

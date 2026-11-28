@@ -1,3 +1,4 @@
+// @ts-check
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
 import path from "node:path";
