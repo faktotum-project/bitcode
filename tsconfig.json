@@ -21,6 +21,8 @@
     "src/permissions.mjs",
     "src/subagents.mjs",
     "src/finance/*.mjs",
-    "src/tool-effects.mjs"
+    "src/tool-effects.mjs",
+    "src/secrets.mjs",
+    "src/child-env.mjs"
   ]
 }
