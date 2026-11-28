@@ -178,7 +178,9 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
           if (!tool) throw new Error(`unknown or unavailable tool "${tc.name}"`);
           validateArgs(tool, tc.args ?? {});
           state.totalToolCalls++;
-          if (isMutating(tool) && hooks.approve) {
+          if (isMutating(tool)) {
+            // Fail closed: a run without an approval handler cannot change state.
+            if (typeof hooks.approve !== "function") { toolOutcome = "denied"; throw new Error("tool call denied: this run has no approval handler for state-changing tools"); }
             observe(context, "approval.requested", publicTool);
             let approved = false;
             try { approved = await awaitApproval(() => hooks.approve(tc, tool, { signal }), signal) === true; }

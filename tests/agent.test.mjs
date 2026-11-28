@@ -137,7 +137,7 @@ test("side effects are never automatically retried", async () => {
   let turn = 0, calls = 0;
   script = res => ++turn === 1 ? sse(res, [toolCall(0, "a", "pay")]) : sse(res, [textChunk("done")]);
   const messages = [];
-  await runAgent({ target: target(), messages, tools: [{ name: "pay", mutating: true, run: () => { calls++; throw new Error("response lost after send"); } }], limits: agentLimits({ agent: { toolRetryAttempts: 3 } }) });
+  await runAgent({ target: target(), messages, tools: [{ name: "pay", mutating: true, run: () => { calls++; throw new Error("response lost after send"); } }], hooks: { approve: () => true }, limits: agentLimits({ agent: { toolRetryAttempts: 3 } }) });
   assert.equal(calls, 1); assert.match(messages[1].content, /response lost/);
 });
 
@@ -148,6 +148,19 @@ test("invalid arguments and unknown tools never execute and have paired results"
   await runAgent({ target: target(), messages, tools: [{ name: "write", parameters: { type: "object", required: ["path"] }, run: () => { called = true; } }] });
   assert.equal(called, false); assert.equal(messages.filter(m => m.role === "tool").length, 2);
   assert.match(messages[1].content, /invalid arguments/);
+});
+
+test("a run without an approval handler never executes state-changing tools", async () => {
+  let turn = 0, writes = 0, reads = 0;
+  script = res => ++turn === 1 ? sse(res, [toolCall(0, "a", "write"), toolCall(1, "b", "look")]) : sse(res, [textChunk("done")]);
+  const messages = [];
+  await runAgent({ target: target(), messages, tools: [
+    { name: "write", run: () => { writes++; } },
+    { name: "look", mutating: false, run: () => { reads++; return "seen"; } },
+  ] });
+  assert.equal(writes, 0); assert.equal(reads, 1);
+  assert.match(messages[1].content, /no approval handler/);
+  assert.equal(messages[2].content, "seen");
 });
 
 test("read-only mode excludes mutations even if a model requests them", async () => {
@@ -170,7 +183,7 @@ test("cancellation pairs all results and prevents subsequent side effects", asyn
   const controller = new AbortController(); let second = false;
   script = res => sse(res, [toolCall(0, "a", "first"), toolCall(1, "b", "second")]);
   const messages = [];
-  await assert.rejects(runAgent({ target: target(), messages, signal: controller.signal, tools: [
+  await assert.rejects(runAgent({ target: target(), messages, signal: controller.signal, hooks: { approve: () => true }, tools: [
     { name: "first", mutating: true, run: () => { controller.abort(new Error("stop")); return "first complete"; } },
     { name: "second", mutating: true, run: () => { second = true; } },
   ] }), /stop/);

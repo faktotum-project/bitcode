@@ -84,14 +84,17 @@ async function run(input) {
   }
   const context = { bus, runId: input.runId, sessionId: input.sessionId, agentId: input.agent || 'bitcode', cwd: root };
   const target = { spec: input.model, provider: { desktopAgent: input.agent || 'bitcode' }, model: input.model };
-  const hooks = { onCheckpoint: messages => send({ type: 'checkpoint', messages }), onUsage: usage => send({ type: 'usage', usage }) };
+  // Every state-changing tool above runs through gate() or rpc(), where the controller applies policy and asks the
+  // person; the agent loop's own approval step therefore defers to it.
+  const controllerApproves = () => true;
+  const hooks = { approve: controllerApproves, onCheckpoint: messages => send({ type: 'checkpoint', messages }), onUsage: usage => send({ type: 'usage', usage }) };
   const model = request => rpc('model.request', { agent: request.provider.desktopAgent, system: request.system, messages: request.messages, tools: request.tools });
   const system = input.profile === 'rgb'
     ? systemPrompt({ profile: 'rgb' }) + '\nDesktop mode: never attempt to approve actions yourself.' + (input.systemExtra ? `\n${input.systemExtra}` : '')
     : systemPrompt({ project: { root }, profile: 'code' }) + '\nDesktop mode: remain inside the project. All changes and commands are policy-controlled. Never attempt to approve actions yourself.' + '\nFor node installation use the bitcoin-fullnode skill and controlled node tools. Merkle coordinates the Sats.' + '\n\n' + DESKTOP_CAPABILITIES + (input.systemExtra ? `\n${input.systemExtra}` : '');
   if (input.profile !== 'rgb') tools.push({ name: 'subagent', serial: true, description: 'Delegate one task to node (research), script (coding), hash (security) or merkle (review).', parameters: schema({ agent: { enum: ['node', 'script', 'hash', 'merkle'] }, prompt: string }), run: args => runSubagent({ ...args, agents: input.agents,
     target: { spec: input.model, model: input.model, provider: { desktopAgent: args.agent } },
-    system, tools, parentContext: context, hooks: { onUsage: hooks.onUsage }, callModelImpl: model, signal, limits: input.limits,
+    system, tools, parentContext: context, approve: controllerApproves, hooks: { onUsage: hooks.onUsage }, callModelImpl: model, signal, limits: input.limits,
     state: sharedState }) });
   const sharedState = { totalToolCalls: 0 };
   try {
