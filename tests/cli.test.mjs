@@ -19,6 +19,7 @@ test("CLI parsing handles flags, literal arguments and rejects typos", () => {
   assert.equal(parseArgs(["--", "--literal"]).prompt, "--literal");
   assert.equal(parseArgs(["fix", "models", "please"]).prompt, "fix models please");
   assert.deepEqual(parseArgs(["provider", "health"]).commandArgs, ["health"]);
+  assert.throws(() => parseArgs(["--allow-payments", "-p", "pay"]), /only prepare payment proposals/);
   for (const args of [["--oops"], ["--model"], ["--print"], ["--max-steps", "1.5"], ["--json"]]) assert.throws(() => parseArgs(args));
 });
 test("financial approval requirements are independent of --yolo", () => {

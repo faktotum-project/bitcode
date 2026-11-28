@@ -189,7 +189,6 @@ Options:
       --read-only                    expose only read-only tools
       --json                         one-shot JSON result (answer, usage, events)
       --max-steps <n>                bound the number of model rounds
-      --allow-payments               explicitly authorize financial tools in one-shot mode
       --finance                      local, restricted proposal-only assistant
       --sats                         local Sats observer (interactive only)
       --no-session                   disable automatic transcript saving
@@ -238,7 +237,7 @@ export function parseArgs(argv) {
     if (a === "--yolo") { opts.yolo = true; opts.permission = "full-auto"; }
     else if (a === "--json") opts.json = true;
     else if (a === "--read-only") opts.readOnly = true;
-    else if (a === "--allow-payments") opts.allowPayments = true;
+    else if (a === "--allow-payments") throw new Error("--allow-payments was removed: an unattended run can only prepare payment proposals; a person pays them with bitcode finance execute <id>");
     else if (a === "--finance") opts.finance = true;
     else if (a === "--sats") opts.sats = true;
     else if (a === "--no-session") opts.noSession = true;
@@ -325,7 +324,7 @@ export async function main(argv) {
   }
 
   if (opts.finance) {
-    if (!opts.prompt || opts.resume || opts.allowPayments || opts.command) throw new Error("--finance requires a fresh one-shot prompt and does not accept --resume or --allow-payments");
+    if (!opts.prompt || opts.resume || opts.command) throw new Error("--finance requires a fresh one-shot prompt and does not accept --resume");
     assertFinanceModel(target);
     const ctx = resolveNetwork(config);
     const messages = [{ role: "user", content: opts.prompt }];
@@ -815,10 +814,10 @@ async function oneShot({ target, system, tools, network, prompt, limits, fallbac
   const checkpoint = new TurnCheckpoint(root);
   const persist = () => { if (!opts.noSession) saveSession(cwd, { ...session, messages, model: target.spec, network }); };
   const hooks = opts.json ? { onToolEnd: (tc, result) => events.push({ name: tc.name, result }) } : buildHooks({ checkpoint });
-  // One-shot mode has no approval UI and has historically been the explicit
-  // automation entry point. Financial tools remain an unconditional gate.
+  // One-shot mode has no approval UI: it may prepare payment proposals but
+  // never approves a tool that moves value.
   hooks.approve = (tc, tool) => requiresPaymentApproval(tool)
-    ? opts.allowPayments === true
+    ? false
     : opts.permission ? mayAutoApprove({ tool, args: tc.args, permissions }) : true;
   // One-shot sessions do not expose /undo; avoid a potentially expensive
   // workspace snapshot before short-lived CI-style commands.
