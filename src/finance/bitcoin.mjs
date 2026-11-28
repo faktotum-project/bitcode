@@ -1,3 +1,4 @@
+// @ts-check
 import { wallet } from "../bitcoin/wallet.mjs";
 import { esplora } from "../bitcoin/esplora.mjs";
 import { resolveNetwork } from "../bitcoin/network.mjs";
@@ -35,6 +36,10 @@ export function financeStatus({ root = process.cwd() } = {}) {
   return { policy: state.policy, policyVersion: state.policyVersion, proposals: state.proposals.map(({ psbt, ...p }) => p) };
 }
 
+/**
+ * @param {any} config
+ * @param {{ to?: string, amountSats?: number, feeRate?: number, root?: string, now?: Date, walletImpl?: any, apiImpl?: any }} [options]
+ */
 export async function prepareBitcoin(config, { to, amountSats, feeRate, root = process.cwd(), now = new Date(), walletImpl, apiImpl } = {}) {
   const ctx = networkContext(config);
   const store = openFinanceStore(root);
@@ -72,6 +77,11 @@ export async function prepareBitcoin(config, { to, amountSats, feeRate, root = p
   });
 }
 
+/**
+ * @param {any} config
+ * @param {string} id
+ * @param {{ approve?: (proposal: any) => unknown, root?: string, walletImpl?: any, apiImpl?: any, now?: Date }} [options]
+ */
 export async function executeBitcoin(config, id, { approve, root = process.cwd(), walletImpl, apiImpl, now = new Date() } = {}) {
   const ctx = networkContext(config);
   if (typeof approve !== "function") throw new Error("trusted human approval callback required");
@@ -116,6 +126,11 @@ export async function executeBitcoin(config, id, { approve, root = process.cwd()
   }
 }
 
+/**
+ * @param {any} config
+ * @param {string} id
+ * @param {{ root?: string, apiImpl?: any }} [options]
+ */
 export async function reconcileBitcoin(config, id, { root = process.cwd(), apiImpl } = {}) {
   const ctx = networkContext(config);
   const store = openFinanceStore(root);

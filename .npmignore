@@ -10,6 +10,7 @@
 .sats-build/
 artifacts/
 tests/
+tsconfig.json
 assets/sats/sources/
 assets/sats/*/masters/
 assets/sats/*/brand-*.png

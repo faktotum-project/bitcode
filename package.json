@@ -30,7 +30,8 @@
     "commands": "node bitcode.mjs commands",
     "build:site": "node site/scripts/build.mjs",
     "test:site": "node site/scripts/check.mjs",
-    "test:site:browser": "node site/scripts/browser-check.mjs"
+    "test:site:browser": "node site/scripts/browser-check.mjs",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "license": "MIT",
   "dependencies": {
@@ -40,5 +41,9 @@
     "@scure/bip39": "^1.6.0",
     "@scure/btc-signer": "^1.8.1",
     "ajv": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
   }
 }

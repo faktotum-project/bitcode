@@ -1,3 +1,4 @@
+// @ts-check
 import { financeStatus, prepareBitcoin } from "./bitcoin.mjs";
 
 export function assertFinanceModel(target) {

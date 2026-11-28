@@ -1,7 +1,9 @@
+// @ts-check
 import { spawnSync } from "node:child_process";
 
 export const PERMISSION_MODES = new Set(["suggest", "auto-edit", "full-auto"]);
 
+/** @param {{ config?: any, cliPermission?: string, readOnly?: boolean }} [options] */
 export function resolvePermissions({ config = {}, cliPermission, readOnly = false } = {}) {
   let mode = cliPermission ?? config.permissions?.mode ?? "auto-edit";
   if (!PERMISSION_MODES.has(mode)) throw new Error(`invalid permission mode "${mode}"; use suggest, auto-edit or full-auto`);
@@ -25,6 +27,7 @@ export function isReadOnlyCommand(command) {
   return bin === "git" && ["status", "diff", "log", "show", "branch", "rev-parse", "ls-files"].includes(sub);
 }
 
+/** @param {{ tool: any, args?: any, permissions: any }} options */
 export function mayAutoApprove({ tool, args = {}, permissions }) {
   if (tool.financial) return false;
   if (permissions.readOnly) return false;
@@ -42,7 +45,7 @@ export function mayAutoApprove({ tool, args = {}, permissions }) {
 // under Ubuntu's AppArmor userns restriction), so probe the sandbox's own flags.
 export function bubblewrapStatus() {
   const probe = spawnSync("bwrap", ["--die-with-parent", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"], { encoding: "utf8", timeout: 5000 });
-  if (probe.error) return { available: false, detail: probe.error.code === "ENOENT" ? "bwrap is not installed" : probe.error.message };
+  if (probe.error) return { available: false, detail: /** @type {NodeJS.ErrnoException} */ (probe.error).code === "ENOENT" ? "bwrap is not installed" : probe.error.message };
   return probe.status === 0 ? { available: true, detail: "namespaces available" } : { available: false, detail: probe.stderr.trim() || `bwrap exited ${probe.status}` };
 }
 export const bubblewrapAvailable = () => bubblewrapStatus().available;

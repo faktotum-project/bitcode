@@ -1,9 +1,11 @@
+// @ts-check
 import { AsyncLocalStorage } from "node:async_hooks";
 import Ajv from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 
 const options = { allErrors: true, strict: false, validateFormats: false, ownProperties: true };
-const validators = [new Ajv(options), new Ajv2020(options)];
+// ajv is CommonJS: its default import is the class at runtime, the module type for TypeScript.
+const validators = [new (/** @type {any} */ (Ajv))(options), new (/** @type {any} */ (Ajv2020))(options)];
 const cache = new WeakMap();
 
 export function validateArgs(tool, args) {
