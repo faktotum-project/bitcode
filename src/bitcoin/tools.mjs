@@ -143,16 +143,11 @@ export function bitcoinTools(config) {
       name: "wallet_create",
       mutating: true,
       description:
-        "Create a new HD wallet (BIP84) for the active network, or restore one by passing a mnemonic.",
-      parameters: {
-        type: "object",
-        properties: { mnemonic: { type: "string" }, force: { type: "boolean" } },
-      },
-      run: ({ mnemonic, force }) => {
-        const r = mnemonic ? w.importMnemonic(mnemonic, { force }) : w.create({ force });
-        let s = `wallet ${mnemonic ? "restored" : "created"} for ${ctx.name}\nfile ${r.file}\naddress[0] ${r.address0}\ndescriptor ${r.descriptor}`;
-        if (r.mnemonic) s += `\nMNEMONIC (back this up — shown once): ${r.mnemonic}`;
-        return s;
+        "Create a new HD wallet (BIP84) for the active network. Refuses when a wallet already exists. The seed never passes through this tool: the user backs it up with `bitcode wallet seed` and restores one with `bitcode wallet import`.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      run: () => {
+        const r = w.create();
+        return `wallet created for ${ctx.name}\nfile ${r.file}\naddress[0] ${r.address0}\ndescriptor ${r.descriptor}\nTell the user to back up the seed now by running \`bitcode wallet seed\` in a terminal.`;
       },
     },
     {
