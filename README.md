@@ -108,15 +108,16 @@ Signet (Mutinynet) test funds. See [node setup](integrations/kaleido/README.md).
 
 ## Safety and approvals
 
-- **Test networks by default.** The protected `bitcode finance` path accepts
-  only signet, testnet and testnet4. The wallet tools refuse mainnet broadcasts
-  unless you set `bitcoin.allowMainnetSpend=true`.
-- **You approve every payment.** Financial tools always ask for confirmation,
-  in every permission mode. One-shot runs refuse them unless you pass
-  `--allow-payments`.
+- **Test networks only for payments.** The protected `bitcode finance` path
+  accepts Bitcoin signet, testnet and testnet4, and Lightning nodes on signet
+  (Mutinynet included), testnet or regtest.
+- **You approve every payment.** The agent's on-chain and Lightning payment
+  tools only prepare a proposal. Other financial tools ask for confirmation in
+  every permission mode. One-shot runs can prepare proposals but never approve
+  a payment.
 - **Limits in code.** `bitcode finance policy` sets per-payment, daily, fee and
-  reserve limits in satoshis. A model can only *prepare* a proposal;
-  `bitcode finance execute` shows the exact payment and asks you to type its ID.
+  reserve limits in satoshis. `bitcode finance execute` shows the exact
+  payment and asks you to type its ID; each approval works once.
 - **Undo for code.** `/diff` and `/undo` restore the files changed by the last
   agent turn.
 - **Sandboxed shell.** In `full-auto`, shell commands run inside Bubblewrap with
@@ -125,7 +126,7 @@ Signet (Mutinynet) test funds. See [node setup](integrations/kaleido/README.md).
 Shell commands and plugins you trust can still reach your machine: the payment
 gate is tool policy, not an OS sandbox. See
 [execution and approval policy](docs/reference.md#execution-and-approval-policy)
-and [financial proposals](docs/reference.md#financial-proposals-phase-1-testnet-path).
+and [financial proposals](docs/reference.md#financial-proposals-test-networks-only).
 
 ## Desktop app (Linux)
 
