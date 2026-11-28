@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Safety
+
+- Tools declare an effect: `read`, `local-write`, `node-state` or
+  `value-moving`. Approval prompts, `/plan` and `--read-only` decide from it.
+  Lightning invoice creation is `node-state`, so read-only runs no longer
+  offer it.
+- A run without an approval handler denies every tool that is not `read`.
+- `bitcoin_rpc` accepts only read-only Bitcoin Core methods.
+- `wallet_create` no longer accepts a recovery phrase or `force`, and never
+  returns the phrase. `bitcode wallet import` restores a wallet from a phrase
+  typed in the terminal.
+- Shell commands run by the agent no longer inherit provider keys, tokens or
+  passwords from the environment. `shell.envPassthrough` keeps the names a
+  command needs.
+- Tool results are redacted for private keys, recovery phrases, API
+  credentials and passwords in URLs before the model, hooks or saved sessions
+  see them.
+- Desktop's local-only mode counts a model as local only when its endpoint is
+  on this machine; a `local: true` label alone is not enough.
+
+### Development
+
+- CLI and Desktop share one version (0.4.0 for both until the next release).
+  `npm run check:version` fails when the manifests disagree.
+- `npm run typecheck` type-checks the agent core, finance and safety modules
+  with TypeScript (JSDoc, no build step).
+- `npm run test:coverage` enforces coverage thresholds; `npm run check` and
+  CI run both.
+
 ## Desktop 0.3.0 · CLI 0.4.0 — 2026-10-30
 
 ### Personal Bitcoin node
