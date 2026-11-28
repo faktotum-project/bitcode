@@ -246,6 +246,14 @@ Plugins can mark their tools `financial: true` to use the same gate. This gate
 is tool policy, not an OS sandbox: shell commands and trusted plugins can
 access the user's machine and must only perform authorized work.
 
+Commands started by `bash` and `exec_command` do not inherit credentials:
+every provider's `keyEnv` and any variable whose name contains `API_KEY`,
+`TOKEN`, `SECRET`, `PASSWORD`, `PASSPHRASE`, `CREDENTIAL`,
+`PRIVATE_KEY`, `MACAROON`, `MNEMONIC` or `SEED` is removed from their
+environment. List names a command really needs in `shell.envPassthrough`
+(for example `["NPM_TOKEN"]`); provider keys are removed even when listed.
+`SSH_AUTH_SOCK` is kept, so Git over SSH keeps working.
+
 Subagents inherit approvals, cancellation, read-only restrictions and a shared
 total tool-call budget. They cannot recursively delegate. `/plan` and
 `--read-only` expose only tools classified as read-only; plugin/server trust

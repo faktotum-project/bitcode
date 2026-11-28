@@ -5,6 +5,7 @@
 // change state, so the CLI can gate them behind an approval prompt.
 
 import { runShell, processToolsFor } from "./processes.mjs";
+import { shellEnvPolicy } from "./child-env.mjs";
 import { nodeTools } from "./node/tools.mjs";
 import { workspaceTools } from "./workspace-tools.mjs";
 import { resolveLightning } from "./lightning/network.mjs";
@@ -495,8 +496,8 @@ export function buildTools(config = {}, { modelRef, agents = [], system = "", li
   // one-shot automation cannot approve it implicitly.
   if (profile === "rgb") return rgbTools(registeredTools(), config);
   const base = [
-    ...genericTools(root, { workspaceRoot: root, sandbox }),
-    ...processToolsFor({ workspaceRoot: root, sandbox }),
+    ...genericTools(root, { workspaceRoot: root, sandbox, envPolicy: shellEnvPolicy(config) }),
+    ...processToolsFor({ workspaceRoot: root, sandbox, envPolicy: shellEnvPolicy(config) }),
     ...workspaceTools({ skills, plan, workspaceRoot: root }),
     ...nodeTools(),
     ...registeredTools().filter(tool => !tool.profile || tool.profile === profile),
