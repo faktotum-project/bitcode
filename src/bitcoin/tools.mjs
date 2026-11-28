@@ -8,6 +8,27 @@ import { Address } from '@scure/btc-signer';
 
 const btcOf = (sats) => (Number(sats) / 1e8).toFixed(8) + " BTC";
 
+// bitcoin_rpc forwards only methods that read chain, mempool, network or
+// mining state, or decode data passed in. Wallet, key, send, broadcast and
+// node-control methods stay with the wallet tools and `bitcode finance`.
+export const READ_ONLY_RPC_METHODS = Object.freeze(new Set([
+  "getbestblockhash", "getblock", "getblockchaininfo", "getblockcount", "getblockfilter", "getblockhash",
+  "getblockheader", "getblockstats", "getchaintips", "getchaintxstats", "getdeploymentinfo", "getdifficulty",
+  "getmempoolancestors", "getmempooldescendants", "getmempoolentry", "getmempoolinfo", "getrawmempool",
+  "gettxout", "gettxoutproof", "gettxoutsetinfo", "gettxspendingprevout", "verifytxoutproof",
+  "getconnectioncount", "getnettotals", "getnetworkinfo", "getnodeaddresses", "getpeerinfo",
+  "getmininginfo", "getnetworkhashps", "estimatesmartfee",
+  "getrawtransaction", "decoderawtransaction", "decodescript", "decodepsbt", "analyzepsbt", "testmempoolaccept",
+  "getdescriptorinfo", "deriveaddresses", "validateaddress", "getindexinfo",
+  "getmemoryinfo", "getrpcinfo", "uptime", "getzmqnotifications", "help",
+]));
+
+export function assertReadOnlyRpc(method) {
+  if (typeof method !== "string" || !READ_ONLY_RPC_METHODS.has(method.toLowerCase()))
+    throw new Error(`bitcoin_rpc only allows read-only methods; "${method}" is not one of them. Use the wallet tools for wallet actions and \`bitcode finance\` for payments.`);
+  return method.toLowerCase();
+}
+
 export function bitcoinTools(config) {
   const ctx = resolveNetwork(config);
   const api = esplora(ctx.esploraUrl);
@@ -102,9 +123,9 @@ export function bitcoinTools(config) {
     },
     {
       name: "bitcoin_rpc",
-      mutating: true,
+      mutating: false,
       description:
-        "Call the local Bitcoin Core node via JSON-RPC (full-node developer access), e.g. getblockchaininfo, getmempoolinfo, estimatesmartfee.",
+        "Call a read-only JSON-RPC method on the local Bitcoin Core node: chain, block, mempool, network, mining and fee queries, and decoding (e.g. getblockchaininfo, getmempoolinfo, estimatesmartfee, decodepsbt). Wallet, send and node-control methods are refused.",
       parameters: {
         type: "object",
         properties: {
@@ -114,7 +135,7 @@ export function bitcoinTools(config) {
         required: ["method"],
       },
       run: async ({ method, params = [] }) => {
-        const r = await bitcoinRpc(ctx, method, params);
+        const r = await bitcoinRpc(ctx, assertReadOnlyRpc(method), params);
         return typeof r === "string" ? r : JSON.stringify(r, null, 2).slice(0, 4000);
       },
     },

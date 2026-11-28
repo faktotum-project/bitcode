@@ -2,7 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { runAgent, agentLimits } from "../src/agent.mjs";
-import { bitcoinTools } from '../src/bitcoin/tools.mjs';
+import { bitcoinTools, assertReadOnlyRpc } from '../src/bitcoin/tools.mjs';
 
 // A mock OpenAI-compatible SSE endpoint; each test sets `script(res)` to decide
 // the per-request response (tool calls first, then a final text).
@@ -195,4 +195,12 @@ test("auth failures do not send the transcript to fallback providers", async () 
   script = res => { calls++; res.writeHead(401); res.end("no key"); };
   await assert.rejects(runAgent({ target: target(), fallbacks: [target()], messages: [], tools: [] }), /401/);
   assert.equal(calls, 1);
+});
+
+test("bitcoin_rpc forwards read-only methods and refuses wallet, send and control methods", async () => {
+  const tool = bitcoinTools({ bitcoin: { network: "signet", esploraUrl: "http://127.0.0.1:1" } }).find(t => t.name === "bitcoin_rpc");
+  assert.equal(tool.mutating, false);
+  assert.equal(assertReadOnlyRpc("GetBlockchainInfo"), "getblockchaininfo");
+  for (const method of ["sendtoaddress", "sendrawtransaction", "dumpprivkey", "walletpassphrase", "importdescriptors", "stop", "setban", "generatetoaddress", "listunspent", undefined])
+    await assert.rejects(async () => tool.run({ method }), /only allows read-only methods/);
 });

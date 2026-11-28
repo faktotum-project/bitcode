@@ -38,7 +38,7 @@ export function systemPrompt({ profile = "code", network = "signet", lightning =
     "",
     "Bitcoin tools:",
     "- Chain/mempool/fees: btc_fees, btc_mempool, btc_tx, btc_address, btc_block.",
-    "- Full node: bitcoin_rpc(method, params) talks to local Bitcoin Core.",
+    "- Full node: bitcoin_rpc(method, params) runs read-only queries on local Bitcoin Core.",
     "- Wallet: wallet_create, wallet_info, wallet_new_address, wallet_descriptor, wallet_send, btc_broadcast.",
     "- Liquid sidechain (read-only, public infra, no wallet): liquid_fees, liquid_mempool, liquid_tx, liquid_address, liquid_block, liquid_asset.",
     "- Lightning: ln_decode_invoice always works (no node needed)." +
