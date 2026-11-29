@@ -75,53 +75,87 @@ and 2 when a runtime budget stops the task. JSON catalogs are also supported
 by `tools`, `commands`, `skills`, `models`, `mcp`, `doctor`, `provider list`
 and `session list`.
 
-## Financial proposals (Phase 1 testnet path)
+## Financial proposals (test networks only)
 
-The protected proposal path currently supports **Bitcoin signet, testnet and
-testnet4**. It requires an explicitly configured local Esplora-compatible HTTP
-endpoint in `bitcoin.esploraUrl`. Mainnet, remote indexers and implicit public
-endpoints are refused. Keep `BITCODE_HOME` outside the project so `/undo` cannot
-restore payment state. The local wallet and indexer must already be ready.
-For example, set `bitcoin.esploraUrl` to the actual endpoint in
-`~/.bitcode/config.json`; `http://127.0.0.1:3000/api` is only an example.
+The protected proposal path supports two rails, both on test networks only:
 
-Set the four limits explicitly, all in satoshis. The policy command requires an
-interactive terminal and typed confirmation. The daily window is UTC, and fees
-count toward the daily limit and reserve. Prepared and uncertain payments reserve budget until
-resolved or a policy change invalidates unexecuted proposals. A wallet UTXO
-cannot be reserved by two active proposals.
+- **Bitcoin on-chain**: signet, testnet and testnet4, through an explicitly
+  configured local Esplora-compatible HTTP endpoint in `bitcoin.esploraUrl`.
+  Mainnet, remote indexers and implicit public endpoints are refused. For
+  example, set `bitcoin.esploraUrl` to the actual endpoint in
+  `~/.bitcode/config.json`; `http://127.0.0.1:3000/api` is only an example.
+- **Lightning**: the LND node in `config.lightning`, when its `getinfo`
+  reports a test network (signet, which includes Mutinynet, testnet or
+  regtest). Paying needs a macaroon that can send payments.
+
+Keep `BITCODE_HOME` outside the project so `/undo` cannot restore payment
+state. The local wallet, indexer and node must already be ready.
+
+Set the four limits explicitly, all in satoshis. One policy covers both rails.
+The policy command requires an interactive terminal and typed confirmation.
+The daily window is UTC, and fees count toward the daily limit and reserve. For
+Lightning the approved fee maximum counts, because the real fee is only known
+after the payment. The reserve is checked per rail: the on-chain wallet balance
+for Bitcoin, the local channel balance for Lightning. Prepared and uncertain
+payments reserve budget until resolved or a policy change invalidates
+unexecuted proposals. A wallet UTXO cannot be reserved by two active
+proposals, and an invoice cannot have two open proposals.
 
 ```bash
 bitcode finance policy 20000 50000 1000 40000
 bitcode finance prepare <testnet-address> 10000 2
+bitcode finance prepare <bolt11-invoice> [max-fee-sats]
 bitcode finance status
 bitcode finance execute <full-proposal-id>
 bitcode finance reconcile <full-proposal-id>
 bitcode finance recover <full-proposal-id>   # interrupted execution only
 ```
 
-`execute` displays the exact network, wallet, recipient, amount, fee and policy
-version, then requires the full proposal ID typed at a terminal. It signs the
-stored unsigned PSBT once and records an `executing` state before broadcast.
-After an ambiguous broadcast error the status becomes `unknown`; it does not
-retry. `reconcile` looks up the recorded transaction ID. `recover` marks an
-interrupted execution with no recorded transaction as rejected, or one with a
-transaction ID as unknown pending reconciliation. If a crash leaves a
-stale state lock, `bitcode finance unlock` requires a terminal and refuses to
-unlock a live process. Inspect the resulting state before any new payment.
+`prepare` picks the rail from its first argument. For an invoice it checks the
+amount and payment hash with the node itself, refuses invoices without an
+amount, for another network or already expired, and never keeps the proposal
+open longer than the invoice. Without `max-fee-sats` the fee limit is 1% of
+the amount, at least 10 sats and at most the policy's fee limit.
+
+`execute` displays the rail, network, wallet or node, recipient, amount, fee
+(or fee limit) and policy version, then requires the full proposal ID typed at
+a terminal. The approval is used once: the proposal moves to `executing` under
+a lock shared by every bitcode process, after an `approved` event reaches the
+audit log. On Bitcoin it signs the stored unsigned PSBT and records the
+transaction ID before broadcast. On Lightning it records that the payment
+started, then pays with the approved fee limit; a payment the node reports as
+failed releases its budget. After an ambiguous error the status becomes
+`unknown` and nothing is retried. `reconcile` looks up the transaction ID on
+chain, or the payment hash on the node. `recover` marks an interrupted
+execution as rejected when nothing irreversible had started, and as unknown
+pending reconciliation otherwise. If a crash leaves a stale state lock,
+`bitcode finance unlock` requires a terminal and refuses to unlock a live
+process. Inspect the resulting state before any new payment.
+
+Proposals and policy live in `BITCODE_HOME/finance/state.json`, written
+atomically. Every change is also appended to
+`BITCODE_HOME/finance/audit.jsonl`, readable only by its owner. The log is a
+record for review; the state file stays the source of truth.
+
+The agent's `wallet_send` and `ln_invoice_pay` tools only prepare proposals
+through this path and return the proposal ID. A one-shot run (`-p`) can
+prepare a proposal but never approves a tool that moves value;
+`--allow-payments` was removed. Desktop shows the same fields in the review
+card of its Bitcoin and Lightning tabs.
 
 For local model assistance, run `bitcode --finance -m ollama/<installed-model>
 -p "prepare 10000 sats to <testnet-address>"`. This fresh one-shot session has
-only `finance_status` and `finance_prepare` tools, no plugins, shell, file,
-payment execution or model fallback, and saves no transcript. It rejects
-non-loopback model endpoints. The model's proposal is **not** human approval;
-execute it separately with the terminal command above.
+only `finance_status` and `finance_prepare` tools (plus
+`finance_prepare_invoice` when a Lightning node is configured), no plugins,
+shell, file, payment execution or model fallback, and saves no transcript. It
+rejects non-loopback model endpoints. The model's proposal is **not** human
+approval; execute it separately with the terminal command above.
 
-This path does not yet provide OS-isolated signing, private-chain verification,
-Lightning proposals, RGB, QVAC or WDK. Legacy Bitcoin/Lightning/Cashu tools
-outside `--finance` retain their older approval behavior and do not gain these
-financial guarantees. Use only testnet funds until the remaining boundaries
-have been implemented and reviewed.
+This path does not yet provide OS-isolated signing, private-chain
+verification, Cashu, RGB, QVAC or WDK. Cashu, Taproot Assets, CoinJoin and
+`btc_broadcast` keep their older per-call approval and do not gain these
+guarantees. Use only testnet funds until the remaining boundaries have been
+implemented and reviewed.
 
 ### Full-screen terminal
 
@@ -250,8 +284,7 @@ or exactly match `permissions.allow`. `full-auto` runs shell tools in a
 Bubblewrap sandbox (project root and `/tmp` writable, network disabled); if it
 is unavailable bitcode falls back to `auto-edit`. `--read-only` always wins and
 `--yolo` remains an alias for `--permission full-auto`. Built-in financial
-tools still require confirmation. One-shot mode
-rejects those financial tools unless `--allow-payments` was explicitly passed.
+tools still require confirmation, and one-shot mode never approves them.
 Plugins can mark their tools `financial: true` to use the same gate. This gate
 is tool policy, not an OS sandbox: shell commands and trusted plugins can
 access the user's machine and must only perform authorized work.

@@ -107,17 +107,17 @@ fondi di test su Signet (Mutinynet). Vedi [configurazione del nodo](integrations
 
 ## Sicurezza e approvazioni
 
-- **Reti di test per impostazione predefinita.** Il percorso protetto
-  `bitcode finance` accetta solo signet, testnet e testnet4. Gli strumenti del
-  wallet rifiutano le trasmissioni su mainnet, a meno che tu non imposti
-  `bitcoin.allowMainnetSpend=true`.
-- **Approvi ogni pagamento.** Gli strumenti finanziari chiedono sempre conferma,
-  in ogni modalità di permessi. Le esecuzioni a comando singolo li rifiutano se
-  non passi `--allow-payments`.
+- **Pagamenti solo su reti di test.** Il percorso protetto `bitcode finance`
+  accetta Bitcoin signet, testnet e testnet4, e nodi Lightning su signet
+  (Mutinynet compresa), testnet o regtest.
+- **Approvi ogni pagamento.** Gli strumenti dell'agente per pagare on-chain e
+  su Lightning preparano solo una proposta. Gli altri strumenti finanziari
+  chiedono conferma in ogni modalità di permessi. Le esecuzioni a comando
+  singolo possono preparare proposte ma non approvano mai un pagamento.
 - **Limiti nel codice.** `bitcode finance policy` imposta i limiti per
-  pagamento, giornaliero, commissioni e riserva, in satoshi. Un modello può solo
-  *preparare* una proposta; `bitcode finance execute` mostra il pagamento esatto
-  e ti chiede di digitarne l'ID.
+  pagamento, giornaliero, commissioni e riserva, in satoshi.
+  `bitcode finance execute` mostra il pagamento esatto e ti chiede di
+  digitarne l'ID; ogni approvazione vale una volta sola.
 - **Annulla per il codice.** `/diff` e `/undo` ripristinano i file modificati
   dall'ultimo turno dell'agente.
 - **Shell isolata.** In `full-auto` i comandi shell girano dentro Bubblewrap,
@@ -127,7 +127,7 @@ I comandi shell e i plugin di cui ti fidi possono comunque accedere al tuo
 computer: il controllo sui pagamenti è una regola degli strumenti, non un
 sandbox del sistema operativo. Vedi
 [execution and approval policy](docs/reference.md#execution-and-approval-policy)
-e [financial proposals](docs/reference.md#financial-proposals-phase-1-testnet-path).
+e [financial proposals](docs/reference.md#financial-proposals-test-networks-only).
 
 ## App desktop (Linux)
 

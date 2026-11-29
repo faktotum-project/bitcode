@@ -22,6 +22,26 @@
 - Desktop's local-only mode counts a model as local only when its endpoint is
   on this machine; a `local: true` label alone is not enough.
 
+### Finance
+
+- One engine runs every payment: validated intent, policy check before and
+  after preparation, a proposal whose ID covers every approved field, a
+  single-use human approval, an audit log and reconciliation. Bitcoin on-chain
+  moved onto it, and Lightning is the second rail.
+- `bitcode finance prepare <bolt11-invoice> [max-fee-sats]` prepares a
+  Lightning payment on a test node. The approved fee maximum is separate from
+  the fee actually paid, and it counts toward the daily limit.
+- `wallet_send` and `ln_invoice_pay` only prepare proposals. A person pays
+  them with `bitcode finance execute <id>` or from the Desktop review card.
+- `--allow-payments` is gone. A one-shot run can prepare proposals but never
+  approves a tool that moves value.
+- Desktop's Lightning tab can prepare and pay an invoice on a test node, with
+  the same review fields as the terminal.
+- Finance state changes are appended to `finance/audit.jsonl`. Writers wait
+  for the state lock instead of failing at once, so two processes cannot use
+  the same approval or exceed the daily budget together.
+- BOLT11 amounts decode as exact millisatoshi (`10u` was off by a fraction).
+
 ### Development
 
 - CLI and Desktop share one version (0.4.0 for both until the next release).

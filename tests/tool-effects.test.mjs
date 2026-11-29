@@ -20,6 +20,16 @@ test("the value-moving name list matches the effects declared by built-in tools"
   assert.deepEqual(declared, [...VALUE_MOVING_TOOL_NAMES].sort());
 });
 
+test("wallet_send and ln_invoice_pay only prepare proposals", () => {
+  const tools = builtInFinanceTools();
+  for (const name of ["wallet_send", "ln_invoice_pay"]) {
+    const tool = tools.find(t => t.name === name);
+    assert.equal(toolEffect(tool), "local-write");
+    assert.match(tool.description, /bitcode finance execute/);
+    assert.equal(tool.parameters.properties.broadcast, undefined);
+  }
+});
+
 test("effects fall back to the legacy mutating and financial flags", () => {
   assert.equal(toolEffect({ mutating: false }), "read");
   assert.equal(toolEffect({}), "local-write");
@@ -32,7 +42,7 @@ test("effects fall back to the legacy mutating and financial flags", () => {
 test("only read tools count as non-mutating; payments always need approval", () => {
   assert.equal(isMutating({ mutating: false, effect: "node-state" }), true);
   assert.equal(isReadOnlyTool({ mutating: false }), true);
-  assert.equal(requiresPaymentApproval({ name: "wallet_send" }), true);
+  assert.equal(requiresPaymentApproval({ name: "btc_broadcast" }), true);
   assert.equal(requiresPaymentApproval({ name: "custom", effect: "value-moving" }), true);
   assert.equal(requiresPaymentApproval({ name: "ln_invoice_create", effect: "node-state" }), false);
 });
