@@ -72,9 +72,12 @@ Pick a model with `-m <provider>/<model>`, or switch inside a session with
 | `qvac` | local | none |
 
 Local models are discovered at runtime: `/models` lists what is installed on
-your machine. Any OpenAI-compatible endpoint can be added in
-`~/.bitcode/config.json`. Details in
-[models and providers](docs/reference.md#models-and-providers).
+your machine along with context window, vision/caching capabilities, and
+hardware recommendations from `npm run eval:local`. Any OpenAI-compatible
+endpoint can be added in `~/.bitcode/config.json`. Anthropic sessions use
+prompt caching (`cache_control`), long sessions compact automatically after
+checkpointing, and CLI prompts accept `@image.png` mentions on vision models.
+Details in [models and providers](docs/reference.md#models-and-providers).
 
 ### Local inference with QVAC
 
@@ -111,37 +114,45 @@ Signet (Mutinynet) test funds. See [node setup](integrations/kaleido/README.md).
 
 ## Safety and approvals
 
-- **Test networks only for payments.** The protected `bitcode finance` path
-  accepts Bitcoin signet, testnet and testnet4, and Lightning nodes on signet
-  (Mutinynet included), testnet or regtest.
-- **You approve every payment.** The agent's on-chain and Lightning payment
-  tools only prepare a proposal. Other financial tools ask for confirmation in
-  every permission mode. One-shot runs can prepare proposals but never approve
-  a payment.
-- **Limits in code.** `bitcode finance policy` sets per-payment, daily, fee and
-  reserve limits in satoshis. `bitcode finance execute` shows the exact
-  payment and asks you to type its ID; each approval works once.
-- **Undo for code.** `/diff` and `/undo` restore the files changed by the last
-  agent turn.
-- **Sandboxed shell.** In `full-auto`, shell commands run inside Bubblewrap with
-  no network access and only the project and `/tmp` writable.
+- Test networks only for payments: the unified `bitcode finance` engine accepts
+  Bitcoin (signet, testnet, testnet4), Lightning (signet/Mutinynet, testnet,
+  regtest), verified Cashu test mints, and verified RGB test nodes.
+- Proposal-only spending tools: `wallet_send`, `ln_invoice_pay`, `cashu_send`,
+  `cashu_melt`, and RGB `send_asset` only prepare approval-bound proposals.
+  One-shot runs can prepare proposals but never approve a value-moving tool.
+- Limits enforced in code: `bitcode finance policy` sets per-payment, daily,
+  fee, and reserve limits in satoshis; RGB transfers convert display amounts to
+  exact `BigInt` base units in bitcode code. `bitcode finance execute` and the
+  Desktop review card show the same canonical fields and require single-use
+  human confirmation under a cross-process lock with durable audit logging.
+- Safe checkpoints and redaction: `/diff` and `/undo` (CLI and Desktop) exclude
+  `.bitcode`, financial state, and secret directories so code rollback never
+  restores approvals or spending budgets. Tool outputs redact keys, recovery
+  phrases, credentials, and Cashu bearer tokens.
+- Sandboxed shell and guarded egress: in `full-auto`, shell commands run inside
+  Bubblewrap without inherited API credentials. Optional `web_search` is
+  disabled in `--finance` and `localOnly` sessions, and a loop guard stops
+  repeated small-model tool cycles cleanly.
 
 Shell commands and plugins you trust can still reach your machine: the payment
-gate is tool policy, not an OS sandbox. See
-[execution and approval policy](docs/reference.md#execution-and-approval-policy)
-and [financial proposals](docs/reference.md#financial-proposals-test-networks-only).
+gate is tool policy, not an OS sandbox. See [ARCHITECTURE.md](ARCHITECTURE.md),
+[docs/security-audit-1.0.md](docs/security-audit-1.0.md), and
+[financial proposals](docs/reference.md#financial-proposals-test-networks-only).
 
 ## Desktop app (Linux)
 
-Release **v0.3.0** pairs **Desktop 0.3.0** with **CLI 0.4.0**. Their package
-versions are independent. See the [release verification record](docs/releases/0.3.0.md).
+CLI and Desktop now share one package version (`npm run check:version`) on the
+1.0 release track. See the [1.0 verification record](docs/releases/1.0.md).
 
-The same agent in an Electron workspace: projects, editor, Git, terminal, an
-agent worker isolated with Bubblewrap, a Bitcoin test wallet and RGB wallet
-sessions with payment approvals.
+The same agent and shared file-tool registry run in an Electron workspace:
+projects, editor, Git, terminal, a Bubblewrap-isolated worker, CLI session
+attach (`bitcode attach` over an owner-only `0600` Unix socket), verified
+signed update checks (never silent), and test-network review cards for Bitcoin,
+Lightning, Cashu, and RGB.
 
 ```bash
-npm run dist:desktop              # builds desktop/release/bitcode-desktop_<version>_amd64.deb
+npm run dist:desktop              # builds .deb package
+npm run dist:desktop:all          # builds .deb, .rpm, and AppImage (amd64/arm64 in CI)
 sudo apt install ./desktop/release/bitcode-desktop_*_amd64.deb
 bitcode-desktop                   # or: bitcode desktop
 ```
@@ -199,8 +210,9 @@ See [docs/sats.md](docs/sats.md).
 ## Development
 
 ```bash
-npm run check          # lint + tests
+npm run check          # lint + typecheck + version + brand + test coverage
 npm run test:desktop   # desktop app tests
+npm run eval:local -- --mock
 ```
 
 CI runs on Node 22 and 24. Code layout and internals: [ARCHITECTURE.md](ARCHITECTURE.md)

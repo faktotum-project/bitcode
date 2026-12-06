@@ -1,8 +1,6 @@
-# bitcode — full reference
+# bitcode: full reference
 
-A terminal coding and Bitcoin agent, written in Node.js ESM. This reference
-covers CLI 0.4 and Desktop 0.3; see [CHANGELOG.md](../CHANGELOG.md) for what
-changed in each version.
+A terminal coding and Bitcoin agent, written in Node.js ESM. CLI and Desktop share one version (`0.4.0` on the 1.0 release track; see [CHANGELOG.md](../CHANGELOG.md) and [docs/releases/1.0.md](releases/1.0.md)). All financial operations run on test networks only until an external security review is completed.
 
 ## Install and run
 
@@ -67,6 +65,10 @@ bitcode provider list
 bitcode provider health
 bitcode session list --json
 bitcode doctor --json
+bitcode attach [list|<session-id>]     # attach to a running Desktop session over 0600 Unix socket
+bitcode wallet import                  # terminal-only BIP39 mnemonic import (never an agent tool)
+bitcode wallet seed                    # terminal-only mnemonic reveal
+npm run eval:local -- --mock           # repeatable local-model eval harness (QVAC/Ollama/LM Studio)
 ```
 
 `--json` one-shot results contain `status`, `answer` (or `error`), `session_id`,
@@ -77,85 +79,49 @@ and `session list`.
 
 ## Financial proposals (test networks only)
 
-The protected proposal path supports two rails, both on test networks only:
+The unified finance engine (`src/finance/engine.mjs`) supports four rails, all restricted to test networks:
 
-- **Bitcoin on-chain**: signet, testnet and testnet4, through an explicitly
-  configured local Esplora-compatible HTTP endpoint in `bitcoin.esploraUrl`.
-  Mainnet, remote indexers and implicit public endpoints are refused. For
-  example, set `bitcoin.esploraUrl` to the actual endpoint in
-  `~/.bitcode/config.json`; `http://127.0.0.1:3000/api` is only an example.
-- **Lightning**: the LND node in `config.lightning`, when its `getinfo`
-  reports a test network (signet, which includes Mutinynet, testnet or
-  regtest). Paying needs a macaroon that can send payments.
+- Bitcoin on-chain: signet, testnet and testnet4, through an explicitly configured local Esplora-compatible HTTP endpoint in `bitcoin.esploraUrl`. Mainnet, remote indexers and implicit public endpoints are refused.
+- Lightning: the LND node in `config.lightning`, when its `getinfo` reports a test network (signet, which includes Mutinynet, testnet or regtest). Paying needs a macaroon that can send payments.
+- Cashu: verified test mints (`send` ecash token emission and `melt` BOLT11 invoice payment). Mainnet mints and mainnet invoices are refused, and emitted bearer tokens (`cashuA...`, `cashuB...`) and proof secrets are redacted in `src/secrets.mjs` and excluded from `audit.jsonl` and broadcast events.
+- RGB: verified test RGB Lightning Nodes via `kaleido-mcp` (`/networkinfo` proof, blinded `utxob` recipients only, `wvout` refused). Bitcode converts display amounts into exact `BigInt` base units using authoritative asset precision from the node and verifies spendable balance before preparation.
 
-Keep `BITCODE_HOME` outside the project so `/undo` cannot restore payment
-state. The local wallet, indexer and node must already be ready.
+Keep `BITCODE_HOME` outside the project workspace. Both CLI `/undo` (`src/checkpoint.mjs`) and Desktop timeline snapshots/reverts exclude `.bitcode`, `finance/{state.json,audit.jsonl,lock}`, secret directories (`.aws`, `.ssh`, `.gnupg`), and `BITCODE_HOME`, so rolling back code edits cannot resurrect approvals or spending budgets.
 
-Set the four limits explicitly, all in satoshis. One policy covers both rails.
-The policy command requires an interactive terminal and typed confirmation.
-The daily window is UTC, and fees count toward the daily limit and reserve. For
-Lightning the approved fee maximum counts, because the real fee is only known
-after the payment. The reserve is checked per rail: the on-chain wallet balance
-for Bitcoin, the local channel balance for Lightning. Prepared and uncertain
-payments reserve budget until resolved or a policy change invalidates
-unexecuted proposals. A wallet UTXO cannot be reserved by two active
-proposals, and an invoice cannot have two open proposals.
+Set the four limits explicitly, all in satoshis. One policy covers sat-denominated rails (Bitcoin, Lightning, Cashu), while RGB asset transfers enforce per-asset spendable balance and duplicate-`utxob` conflict checks. The policy command requires an interactive terminal and typed confirmation. The daily window is UTC, and fees count toward the daily limit and reserve (for Lightning and Cashu melt, the approved fee maximum counts). Prepared and uncertain payments reserve budget until resolved or a policy change invalidates unexecuted proposals.
 
 ```bash
 bitcode finance policy 20000 50000 1000 40000
 bitcode finance prepare <testnet-address> 10000 2
 bitcode finance prepare <bolt11-invoice> [max-fee-sats]
+bitcode finance prepare cashu send <amount-sats> [locktime-seconds]
+bitcode finance prepare cashu melt <bolt11-invoice> [max-fee-sats]
+bitcode finance prepare <rgb-invoice> <asset-id> <amount>
 bitcode finance status
 bitcode finance execute <full-proposal-id>
 bitcode finance reconcile <full-proposal-id>
 bitcode finance recover <full-proposal-id>   # interrupted execution only
+bitcode finance unlock                       # stale lock inspection and removal
 ```
 
-`prepare` picks the rail from its first argument. For an invoice it checks the
-amount and payment hash with the node itself, refuses invoices without an
-amount, for another network or already expired, and never keeps the proposal
-open longer than the invoice. Without `max-fee-sats` the fee limit is 1% of
-the amount, at least 10 sats and at most the policy's fee limit.
+`prepare` selects the rail from its arguments. `execute` shows the canonical proposal fields (`src/finance/review.mjs`: rail, network, wallet/node/mint, asset or amount, fee or fee limit, recipient, policy version, expiry and proposal ID) and requires the full proposal ID typed in a terminal (or confirmed in the Desktop review card with `ui:\d+` origin). Each approval is used once under a cross-process lock (`BITCODE_HOME/finance/lock`) after an `approved` event is fsynced to `BITCODE_HOME/finance/audit.jsonl`.
 
-`execute` displays the rail, network, wallet or node, recipient, amount, fee
-(or fee limit) and policy version, then requires the full proposal ID typed at
-a terminal. The approval is used once: the proposal moves to `executing` under
-a lock shared by every bitcode process, after an `approved` event reaches the
-audit log. On Bitcoin it signs the stored unsigned PSBT and records the
-transaction ID before broadcast. On Lightning it records that the payment
-started, then pays with the approved fee limit; a payment the node reports as
-failed releases its budget. After an ambiguous error the status becomes
-`unknown` and nothing is retried. `reconcile` looks up the transaction ID on
-chain, or the payment hash on the node. `recover` marks an interrupted
-execution as rejected when nothing irreversible had started, and as unknown
-pending reconciliation otherwise. If a crash leaves a stale state lock,
-`bitcode finance unlock` requires a terminal and refuses to unlock a live
-process. Inspect the resulting state before any new payment.
+The agent's `wallet_send`, `ln_invoice_pay`, `cashu_send`, `cashu_melt`, and RGB `send_asset` tools only prepare proposals through this path and return the proposal ID. A one-shot run (`-p`) can prepare a proposal but never approves a tool that moves value; `--allow-payments` was removed. Desktop shows the same canonical fields in its Bitcoin, Lightning, Cashu, and RGB review cards.
 
-Proposals and policy live in `BITCODE_HOME/finance/state.json`, written
-atomically. Every change is also appended to
-`BITCODE_HOME/finance/audit.jsonl`, readable only by its owner. The log is a
-record for review; the state file stays the source of truth.
+For local model assistance, run `bitcode --finance -m ollama/<installed-model> -p "prepare 10000 sats to <testnet-address>"`. This fresh one-shot session exposes only `finance_status` and the configured `finance_prepare*` tools (`finance_prepare`, `finance_prepare_invoice`, `finance_prepare_cashu_send`, `finance_prepare_cashu_melt`, `finance_prepare_rgb`), with no plugins, shell, file tools, `web_search`, payment execution, or model fallback, and saves no transcript. It requires a loopback HTTP model endpoint. The model's proposal is not human approval; execute it separately with `bitcode finance execute <id>` or Desktop.
 
-The agent's `wallet_send` and `ln_invoice_pay` tools only prepare proposals
-through this path and return the proposal ID. A one-shot run (`-p`) can
-prepare a proposal but never approves a tool that moves value;
-`--allow-payments` was removed. Desktop shows the same fields in the review
-card of its Bitcoin and Lightning tabs.
+This path does not yet provide OS-isolated signing or a WDK wallet backend. Taproot Assets, CoinJoin and `btc_broadcast` still use per-call approval and do not go through the proposal engine. Use only testnet funds until the external security review (`docs/security-audit-1.0.md`) is completed.
 
-For local model assistance, run `bitcode --finance -m ollama/<installed-model>
--p "prepare 10000 sats to <testnet-address>"`. This fresh one-shot session has
-only `finance_status` and `finance_prepare` tools (plus
-`finance_prepare_invoice` when a Lightning node is configured), no plugins,
-shell, file, payment execution or model fallback, and saves no transcript. It
-rejects non-loopback model endpoints. The model's proposal is **not** human
-approval; execute it separately with the terminal command above.
+## Agent loop, caching, media and local evaluations
 
-This path does not yet provide OS-isolated signing, private-chain
-verification, Cashu, RGB, QVAC or WDK. Cashu, Taproot Assets, CoinJoin and
-`btc_broadcast` keep their older per-call approval and do not gain these
-guarantees. Use only testnet funds until the remaining boundaries have been
-implemented and reviewed.
+- Automatic context compaction: before each model call, `runAgent` checks estimated or observed input tokens against `limits.autoCompactAt` or the model's context window from `src/model-catalog.mjs`. Before compacting, it calls `onCheckpoint` to persist the uncompacted session, preserves complete tool call/result pairs, and enforces `localOnly` without cloud fallback.
+- Prompt caching: Anthropic requests attach `cache_control: { type: "ephemeral" }` to the system prompt, the last tool definition, and stable conversation breakpoints. Cached read and write tokens (Anthropic, OpenAI Chat, Responses) are reported in `work-meter.mjs`, CLI status, and Desktop.
+- Model capability registry: `src/model-catalog.mjs` tracks context windows and capabilities (`tools`, `images`, `reasoning`, `caching`) for cloud and local models, displayed in `/models` and `bitcode doctor`.
+- CLI image input: `@image.png`, `.jpg`, `.jpeg`, `.webp`, and `.gif` mentions (within workspace boundaries and size limits) plus clipboard image paste (`src/tui/clipboard.mjs`) send multimodal image blocks to models that declare `images: true`.
+- Guarded `web_search`: opt-in read-only tool (`config.webSearch.enabled = true`), always excluded in `--finance` and `localOnly` sessions.
+- Small-model loop guard: `src/agent.mjs` detects repeated identical tool calls and 2-step alternating cycles (`maxRepeatedToolCalls`, default `3`, `0` to disable), emits `agent.loop_detected`, and stops cleanly before burning the tool budget.
+- Local model evals: `npm run eval:local` (`scripts/evals/local-models.mjs`) evaluates QVAC, Ollama, and LM Studio (or `--mock` offline) on tool-call schema, argument discipline, short coding, and financial proposal preparation, feeding hardware-tier recommendations into `bitcode doctor` and `/models` (see [local-model-evals.md](local-model-evals.md)).
+- Linux packaging and signed updates: Desktop builds `.deb`, `.rpm`, and `AppImage` packages for `amd64` and `arm64` (`npm run dist:desktop:all`). `desktop/core/updater.mjs` verifies a cryptographic signature over `SHA256SUMS` and the artifact SHA-256 digest before offering an update, with `autoInstall: false` always enforced.
 
 ### Full-screen terminal
 

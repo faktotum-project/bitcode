@@ -2,32 +2,6 @@
 
 ## [1.0.0] - Unreleased
 
-### Finance & Unified Rails
-- Unified finance engine covering Bitcoin on-chain, Lightning (BOLT11), Cashu (blinded mint tokens), and RGB (assets on Bitcoin UTXOs).
-- Proposal-only agent tool execution requiring explicit human review and approval card execution (bitcode finance execute <id> or Desktop review card).
-- Lightning payment preparation via bitcode finance prepare <invoice> [max-fee-sats] with exact millisatoshi decoding.
-- Cashu send and melt proposal generation on verified test mints with bearer token and proof secret redaction.
-- RGB asset transfer preparation with exact BigInt parsing, UTXO recipient checks, and precision verification.
-- Concurrent financial state locking with append-only audit logging (finance/audit.jsonl).
-
-### Agent Loop & Model Capabilities
-- Upgraded agent loop featuring automatic session compaction with full workspace checkpointing and tool pair preservation.
-- Anthropic prompt caching on system prompts, tool definitions, and conversation breakpoints, with normalized cached token metric tracking and display.
-- Model capability registry tracking context windows, vision support, and caching flags across providers, integrated into bitcode doctor and /models.
-- CLI image mentions (@image.png) and clipboard image paste support across Anthropic, OpenAI Chat, and OpenAI Responses.
-- Guarded opt-in web_search tool strictly disabled when running with --finance or localOnly.
-- Deterministic loop guard detecting consecutive tool call repeats and 2-step alternating cycles (maxRepeatedToolCalls).
-- Financial-state checkpoint exclusion ensuring sensitive state files (finance/state.json, audit logs, locks) never leak into workspace backups.
-
-### CLI & Desktop Ecosystem
-- Secure local Unix attach socket (bitcode attach) with owner-only permissions (0600), keeping human approvals and financial RPCs strictly restricted.
-- Local model evaluation harness (npm run eval:local) and baseline benchmark reporting.
-- Linux package distribution support for Debian/Ubuntu (.deb), RedHat/Fedora (.rpm), and AppImage for amd64 and arm64 architectures.
-- Verified update checker requiring valid cryptographic signature over SHA256SUMS and matching digest with autoInstall: false.
-- Shared code architecture refactoring separating CLI commands, Desktop controller modules, and file tools into clean bounded modules.
-
-## Unreleased
-
 ### Safety
 
 - Tools declare an effect: `read`, `local-write`, `node-state` or
@@ -43,39 +17,70 @@
   passwords from the environment. `shell.envPassthrough` keeps the names a
   command needs.
 - Tool results are redacted for private keys, recovery phrases, API
-  credentials and passwords in URLs before the model, hooks or saved sessions
-  see them.
+  credentials, URL passwords, Cashu bearer tokens (`cashuA`/`cashuB`) and Cashu
+  proof secrets before the model, hooks or saved sessions see them.
 - Desktop's local-only mode counts a model as local only when its endpoint is
   on this machine; a `local: true` label alone is not enough.
+- CLI `@path` mentions (`src/mentions.mjs`) enforce workspace path confinement
+  via `src/project.mjs` and skip denied secret directories/files.
+- Both CLI `/undo` (`src/checkpoint.mjs`) and Desktop timeline reverts exclude
+  `.bitcode`, `finance/{state.json,audit.jsonl,lock}`, secret directories and
+  `BITCODE_HOME`.
 
-### Finance
+### Finance (test networks only)
 
-- One engine runs every payment: validated intent, policy check before and
-  after preparation, a proposal whose ID covers every approved field, a
-  single-use human approval, an audit log and reconciliation. Bitcoin on-chain
-  moved onto it, and Lightning is the second rail.
-- `bitcode finance prepare <bolt11-invoice> [max-fee-sats]` prepares a
-  Lightning payment on a test node. The approved fee maximum is separate from
-  the fee actually paid, and it counts toward the daily limit.
-- `wallet_send` and `ln_invoice_pay` only prepare proposals. A person pays
-  them with `bitcode finance execute <id>` or from the Desktop review card.
-- `--allow-payments` is gone. A one-shot run can prepare proposals but never
-  approves a tool that moves value.
-- Desktop's Lightning tab can prepare and pay an invoice on a test node, with
-  the same review fields as the terminal.
-- Finance state changes are appended to `finance/audit.jsonl`. Writers wait
-  for the state lock instead of failing at once, so two processes cannot use
-  the same approval or exceed the daily budget together.
-- BOLT11 amounts decode as exact millisatoshi (`10u` was off by a fraction).
+- Unified rail-agnostic finance engine (`src/finance/engine.mjs`) covering
+  Bitcoin on-chain, Lightning (BOLT11), Cashu (verified test mints) and RGB
+  (verified test nodes via `kaleido-mcp` with exact `BigInt` base-unit
+  conversion in bitcode code).
+- `wallet_send`, `ln_invoice_pay`, `cashu_send`, `cashu_melt` and RGB
+  `send_asset` only prepare approval-bound proposals. A person executes them
+  with `bitcode finance execute <id>` or from the Desktop review card, which
+  renders the same canonical fields.
+- `--allow-payments` was removed; one-shot runs can prepare proposals but never
+  approve value-moving tools.
+- Finance state changes use atomic JSON writes, a cross-process lock, and a
+  durable `fsync` audit log (`finance/audit.jsonl`), proven by multi-process
+  race tests for Bitcoin/Lightning and Cashu.
+- BOLT11 amounts decode as exact millisatoshi.
 
-### Development
+### Agent loop and model capabilities
 
-- CLI and Desktop share one version (0.4.0 for both until the next release).
-  `npm run check:version` fails when the manifests disagree.
-- `npm run typecheck` type-checks the agent core, finance and safety modules
-  with TypeScript (JSDoc, no build step).
-- `npm run test:coverage` enforces coverage thresholds; `npm run check` and
-  CI run both.
+- Automatic context compaction in `src/agent.mjs`: persists full session via
+  `onCheckpoint` before compacting, preserves tool call/result pairs, and
+  enforces `localOnly` without cloud fallback.
+- Anthropic prompt caching (`cache_control: { type: "ephemeral" }`) on system
+  prompts, tool definitions and conversation breakpoints, with normalized
+  cached read/write token metrics across Anthropic, OpenAI Chat and Responses
+  displayed in `work-meter.mjs`, CLI status and Desktop.
+- Model capability registry (`src/model-catalog.mjs`) with context window,
+  tools, vision, reasoning and caching metadata wired into `/models`,
+  `bitcode doctor`, auto-compaction and CLI image checks.
+- CLI image input (`@image.png` mentions + clipboard image paste helper)
+  serialized across Anthropic, OpenAI Chat and Responses.
+- Guarded opt-in `web_search` tool (`effect: "read"`), strictly excluded in
+  `--finance` and `localOnly` sessions.
+- Deterministic small-model loop guard (`maxRepeatedToolCalls`) detecting
+  consecutive identical calls and 2-step alternating cycles cleanly.
+- Repeatable local-model evaluation suite (`npm run eval:local`) for QVAC,
+  Ollama and LM Studio (plus `--mock` offline mode) and hardware-tier model
+  recommendations in `doctor` and `/models`.
+
+### CLI, Desktop and development
+
+- CLI and Desktop share one version (`npm run check:version` fails on drift).
+- `npm run typecheck` (`tsc -p tsconfig.json`) and `npm run test:coverage`
+  (enforced per-group thresholds) run in `npm run check` and CI.
+- Modularized `src/cli.mjs` into `src/commands/*.mjs`, `desktop/core/controller.mjs`
+  into `desktop/core/controller/*.mjs`, and `src/tui/app.mjs` into modular TUI
+  helpers; unified CLI and Desktop worker file tools in `src/file-tools.mjs`
+  with a shared parity suite and a 600-line module ceiling test.
+- Added owner-only (`0600`) Desktop Unix attach socket (`bitcode attach`),
+  keeping slash commands and all human/financial RPCs blocked over attach.
+- Extended Linux packaging and CI to `.deb`, `.rpm` and `AppImage` on `amd64`
+  and `arm64`, and added verified release update checking (`desktop/core/updater.mjs`)
+  requiring valid cryptographic signature over `SHA256SUMS` and matching digest
+  with `autoInstall: false`.
 
 ## Desktop 0.3.0 · CLI 0.4.0 — 2026-10-30
 

@@ -267,8 +267,10 @@ Queste attività restano fuori dal `/goal` automatico e richiedono intervento o 
 
 ## Stato
 
-### Stato al 06/12/2026 (pianificazione pronta)
+### Stato al 06/12/2026 (Wave A-D completate, in attesa di gate umani)
 
-- Fasi 0, 1 e 2a completate sui branch `chore/quality-baseline` (`2a1caf5`), `fix/agent-safety-boundary` (`940844a`) e `feat/unified-finance-engine` (`0f8f697`).
-- Piano BuildPhases salvato in `docs/plans/buildphases-1.0.md` con matrice subagent/LLM, isole di parallelismo e blocco `/goal` pronto.
-- Prossimo passo: lanciare il `/goal` (intero o Wave A) oppure confermare se integrare prima i branch `F0 -> F1 -> F2a` su `main`.
+- Wave A completata: `feat/finance-cashu-rail`, `feat/finance-rgb-rail`, `feat/agent-loop-upgrade` integrati e verificati (incluso replay prompt caching Anthropic a 6 turni: -72.5% costo token effettivo).
+- Wave B completata: `refactor/shared-core` integrato senza conflitti (`src/cli.mjs` 182 righe, `desktop/core/controller.mjs` 130 righe, `src/tui/app.mjs` 234 righe, `src/file-tools.mjs` condiviso con suite di parità e test automatico limite 600 righe).
+- Wave C completata: `feat/desktop-distribution` (esclusione stato finanziario dai checkpoint/undo, socket attach `0600` + `bitcode attach`, packaging `.deb`/`.rpm`/AppImage, updater verificato con checksum e firma) e `feat/local-model-evals` (loop guard in `src/agent.mjs`, suite `npm run eval:local`, raccomandazioni hardware in `doctor` e `/models`).
+- Wave D completata su `release/1.0`: `ARCHITECTURE.md` riscritto sullo stato reale, `docs/security-audit-1.0.md` creato, `docs/reference.md`, `README.md`, `README.it.md`, `CHANGELOG.md`, `docs/releases/1.0.md` e `site/` sincronizzati e verificati con l'avviso "solo fondi di test" ancora attivo.
+- Restano solo i gate umani: revisione esterna di sicurezza prima di mainnet, ok di Edi prima di `node scripts/version.mjs 1.0.0`, push, PR verso `main` e tag `v1.0.0`.
