@@ -39,15 +39,24 @@ jobs:
         run: |
           export BITCODE_CORE_BINARY="$(node -p 'JSON.parse(require("fs").readFileSync("artifacts/fullnode/verified-core.json", "utf8")).binary')"
           node scripts/node/core-smoke.mjs > artifacts/fullnode/core-smoke.json
+      - name: Install Linux packaging tools (rpm, squashfs-tools)
+        run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools
       - run: npm --prefix desktop ci
       - name: Download the pinned Electron runtime
         run: node desktop/node_modules/electron/install.js
       - run: npm run build:desktop
       - run: npm run test:desktop
-      - run: npm run dist:desktop
-      - name: Verify the distributed Debian package
+      - run: npm run dist:desktop:all
+      - name: Verify the distributed Linux packages (.deb, .rpm, .AppImage)
         run: |
-          node scripts/node/package-check.mjs desktop/release/*.deb > artifacts/fullnode/package-check.json
+          for pkg in desktop/release/*.deb desktop/release/*.rpm desktop/release/*.AppImage; do
+            name=$(basename "$pkg")
+            node scripts/node/package-check.mjs "$pkg" > "artifacts/fullnode/package-check-${name}.json"
+          done
+          cp artifacts/fullnode/package-check-*.deb.json artifacts/fullnode/package-check.json
+      - name: Generate SHA256SUMS for Linux release packages
+        run: |
+          (cd desktop/release && sha256sum *.deb *.rpm *.AppImage > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -55,6 +64,9 @@ jobs:
           path: |
             artifacts/fullnode/*.json
             desktop/release/*.deb
+            desktop/release/*.rpm
+            desktop/release/*.AppImage
+            desktop/release/SHA256SUMS
 
   publish-verified-assets:
     if: github.event_name == 'workflow_dispatch'

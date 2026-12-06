@@ -1,11 +1,88 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, readlinkSync, symlinkSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, readlinkSync, realpathSync, symlinkSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { bitcodeHome } from "./paths.mjs";
 import { projectRoot, resolveWorkspacePath, relativeProjectPath } from "./project.mjs";
 
 const ignored = new Set([".git", "node_modules"]);
+const EXCLUDED_DIRS = new Set([".bitcode", ".aws", ".ssh", ".gnupg"]);
+const FINANCE_STATE_RE = /(?:^|\/)finance\/(?:state\.json(?:\.[^/]+)?|audit\.jsonl|lock)$/;
+
+function isInsideDir(dir, target) {
+  const rel = path.relative(dir, target);
+  return rel === "" || (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel));
+}
+
+function realPathSafe(target) {
+  const abs = path.resolve(target);
+  let ancestor = abs;
+  const suffix = [];
+  while (!existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return abs;
+    suffix.unshift(path.basename(ancestor));
+    ancestor = parent;
+  }
+  try {
+    const real = realpathSync(ancestor);
+    return suffix.length ? path.join(real, ...suffix) : real;
+  } catch {
+    return abs;
+  }
+}
+
+function resolveTargetSafe(target) {
+  const abs = path.resolve(target);
+  try {
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) {
+      if (existsSync(abs)) return realpathSync(abs);
+      return realPathSafe(path.resolve(path.dirname(abs), readlinkSync(abs)));
+    }
+  } catch {
+    // Missing path falls through to ancestor resolution.
+  }
+  return realPathSafe(abs);
+}
+
+function isExcludedRel(rel) {
+  const raw = String(rel ?? "").replace(/\\/g, "/");
+  if (!raw || raw === ".") return false;
+  const norm = path.posix.normalize(raw).replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  if (!norm || norm === ".") return false;
+  const segments = norm.split("/").filter(Boolean);
+  if (segments.some(seg => EXCLUDED_DIRS.has(seg))) return true;
+  return FINANCE_STATE_RE.test(norm);
+}
+
+/** Return true when a workspace-relative (or absolute) path is financial/secret state excluded from checkpoints. */
+export function isExcludedCheckpointPath(relPath, root = null, extraHome = null) {
+  const raw = String(relPath ?? "");
+  if (!raw || raw === ".") return false;
+  if (isExcludedRel(raw)) return true;
+
+  const homes = [bitcodeHome(), extraHome].filter(Boolean).map(realPathSafe);
+  if (root) {
+    const realRoot = realPathSafe(root);
+    const candidate = path.resolve(realRoot, raw);
+    const resolved = resolveTargetSafe(candidate);
+    if (homes.some(h => h !== realRoot && isInsideDir(h, resolved))) return true;
+    if (isInsideDir(realRoot, resolved)) {
+      const resolvedRel = path.relative(realRoot, resolved).split(path.sep).join("/");
+      if (isExcludedRel(resolvedRel)) return true;
+    }
+    return false;
+  }
+
+  if (path.isAbsolute(raw)) {
+    const resolved = resolveTargetSafe(raw);
+    return homes.some(h => isInsideDir(h, resolved));
+  }
+  return false;
+}
+
 // A checkpoint copies the workspace before the first change of a turn. Folders far beyond a
 // source tree (a Bitcoin datadir is ~1 TB) are not snapshotted: the turn runs without /undo.
 export const CHECKPOINT_LIMITS = Object.freeze({ files: 20000, bytes: 512 * 1024 * 1024 });
@@ -21,7 +98,9 @@ function walk(root, base = root, out = new Set(), budget = null) {
     // Nested dependency trees (desktop/node_modules, integrations/*/node_modules)
     // are as irrelevant to a turn as the root one, and slow to snapshot.
     if (ignored.has(name)) continue;
-    const file = path.join(root, name); const rel = path.relative(base, file);
+    const file = path.join(root, name);
+    const rel = path.relative(base, file).split(path.sep).join("/");
+    if (isExcludedCheckpointPath(rel, base)) continue;
     let st; try { st = lstatSync(file); } catch { continue; }
     if (st.isDirectory()) { walk(file, base, out, budget); continue; }
     out.add(rel);
@@ -81,10 +160,15 @@ export class TurnCheckpoint {
   }
   recordProtected(tc) {
     if (!tc || !["write_file", "edit_file", "patch"].includes(tc.name)) return;
-    try { this.protected.add(relativeProjectPath(this.root, resolveWorkspacePath(this.root, tc.args?.path))); } catch { /* tool reports the path error itself */ }
+    const raw = tc.args?.path;
+    if (!raw || isExcludedCheckpointPath(raw, this.root)) return;
+    try {
+      const rel = relativeProjectPath(this.root, resolveWorkspacePath(this.root, raw));
+      if (!isExcludedCheckpointPath(rel, this.root)) this.protected.add(rel);
+    } catch { /* tool reports the path error itself */ }
   }
   capture(rel) {
-    if (this.before.has(rel)) return;
+    if (isExcludedCheckpointPath(rel, this.root) || this.before.has(rel)) return;
     // Validate the containing directory, but fingerprint the entry itself as
     // finalize() does: resolving it would compare a symlink's target with the link.
     const source = path.join(resolveWorkspacePath(this.root, path.dirname(rel)), path.basename(rel)); const mark = fingerprint(source);
@@ -92,7 +176,8 @@ export class TurnCheckpoint {
   }
   finalize() {
     if (!this.active || this.oversized) return [];
-    const current = walk(this.root); const all = new Set([...this.before.keys(), ...current]);
+    const current = walk(this.root);
+    const all = new Set([...this.before.keys(), ...current].filter(rel => !isExcludedCheckpointPath(rel, this.root)));
     this.after = new Map([...all].map(rel => [rel, fingerprint(path.join(this.root, rel))]));
     this.changed = [...all].filter(rel => this.before.get(rel) !== this.after.get(rel)).sort();
     if (this.index) this.afterIndex = fingerprint(this.index);
@@ -117,11 +202,13 @@ export class TurnCheckpoint {
   undo() {
     if (!this.active) return { ok: false, error: "no agent checkpoint to undo" };
     if (this.oversized) return { ok: false, error: OVERSIZED };
-    const restore = this.git ? this.changed : this.changed.filter(rel => this.protected.has(rel));
+    const candidates = this.git ? this.changed : this.changed.filter(rel => this.protected.has(rel));
+    const restore = candidates.filter(rel => !isExcludedCheckpointPath(rel, this.root));
     const conflicts = restore.filter(rel => fingerprint(path.join(this.root, rel)) !== this.after.get(rel));
     if (this.git && this.index && fingerprint(this.index) !== this.afterIndex) conflicts.push(".git/index");
     if (conflicts.length) return { ok: false, error: "files changed after the agent turn", conflicts: [...new Set(conflicts)].sort() };
     for (const rel of restore) {
+      if (isExcludedCheckpointPath(rel, this.root)) continue;
       const target = resolveWorkspacePath(this.root, rel); removeOne(target);
       if (this.before.get(rel) != null) copyOne(path.join(this.dir, "before", rel), target);
     }

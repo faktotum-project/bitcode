@@ -2,16 +2,17 @@
 // then one of its models; or move through settings and change one value at a time.
 // Esc or ← goes back one level; nothing is saved until a value is chosen.
 import { allProviders, resolveModel, saveConfig } from "./config.mjs";
+import { recommendLocalModel } from "./local-evals.mjs";
 import { isLocalProvider } from "./local-models.mjs";
-import { providerModels, providerNeedsKey } from "./model-catalog.mjs";
+import { formatModelCapabilities, providerModels, providerNeedsKey } from "./model-catalog.mjs";
 import { providerAdd } from "./settings.mjs";
 import { bubblewrapAvailable, PERMISSION_MODES } from "./permissions.mjs";
 import { PROFILES } from "./project.mjs";
 import { loadSats } from "./sats.mjs";
 
 const words = (lang) => (lang === "it"
-  ? { provider: "Modello · provider", model: "modello", custom: "Altro modello…", customHint: "scrivi un id", customAsk: "id del modello per", keyNeeded: "manca la chiave · ⏎ per inserirla", keyOk: "chiave ✓", local: "locale", saved: "modello predefinito", settings: "Impostazioni", none: "nessuno (bitcode)" }
-  : { provider: "Model · provider", model: "model", custom: "Other model…", customHint: "type an id", customAsk: "model id for", keyNeeded: "no key · ⏎ to add one", keyOk: "key ✓", local: "local", saved: "default model", settings: "Settings", none: "none (bitcode)" });
+  ? { provider: "Modello · provider", model: "modello", custom: "Altro modello…", customHint: "scrivi un id", customAsk: "id del modello per", keyNeeded: "manca la chiave · ⏎ per inserirla", keyOk: "chiave ✓", local: "locale", recommended: "consigliato per questo hardware", saved: "modello predefinito", settings: "Impostazioni", none: "nessuno (bitcode)" }
+  : { provider: "Model · provider", model: "model", custom: "Other model…", customHint: "type an id", customAsk: "model id for", keyNeeded: "no key · ⏎ to add one", keyOk: "key ✓", local: "local", recommended: "recommended for this hardware", saved: "default model", settings: "Settings", none: "none (bitcode)" });
 
 function providerItems(config, activeSpec, w) {
   const activeProvider = String(activeSpec || "").split("/")[0];
@@ -26,7 +27,7 @@ function providerItems(config, activeSpec, w) {
 }
 
 // -> the chosen spec ("provider/model") or null; the caller applies it.
-export async function pickModel({ ui, config, activeSpec, lang }) {
+export async function pickModel({ ui, config, activeSpec, lang, hardware } = {}) {
   const w = words(lang);
   for (;;) {
     const provider = await ui.select({ title: w.provider, subtitle: activeSpec, items: providerItems(config, activeSpec, w) });
@@ -38,10 +39,21 @@ export async function pickModel({ ui, config, activeSpec, lang }) {
       if (!result.ok) continue;
     }
     const activeModel = activeSpec?.startsWith(provider.value + "/") ? activeSpec.slice(provider.value.length + 1) : null;
-    const items = providerModels(provider.value, allProviders(config)[provider.value]).then(({ models, error }) => [
-      ...models.map((m) => ({ label: m.id, value: m.id, hint: m.hint, current: m.id === activeModel })),
-      { label: w.custom, value: null, hint: error ? `${w.customHint} · ${error}` : w.customHint, muted: true },
-    ]);
+    const localProvider = isLocalProvider(p);
+    const items = providerModels(provider.value, allProviders(config)[provider.value]).then(({ models, error }) => {
+      const rec = localProvider
+        ? recommendLocalModel({ ...(hardware || {}), installedModels: models.map((m) => ({ provider: provider.value, id: m.id })) })
+        : null;
+      const recId = rec?.recommended?.installed ? rec.recommended.id : null;
+      return [
+        ...models.map((m) => {
+          const isRecommended = Boolean(recId && m.id === recId);
+          const hint = [m.hint, isRecommended ? w.recommended : "", formatModelCapabilities(m.capabilities)].filter(Boolean).join(" · ");
+          return { label: m.id, value: m.id, hint, current: m.id === activeModel, ...(isRecommended ? { recommended: true } : {}), ...(m.capabilities ? { capabilities: m.capabilities } : {}) };
+        }),
+        { label: w.custom, value: null, hint: error ? `${w.customHint} · ${error}` : w.customHint, muted: true },
+      ];
+    });
     const model = await ui.select({ title: `${provider.value} · ${w.model}`, subtitle: activeSpec, items });
     if (!model) continue;
     const id = model.value ?? (await ui.ask(`${w.customAsk} ${provider.value}`)).trim();

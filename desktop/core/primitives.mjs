@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { isExcludedCheckpointPath } from '../../src/checkpoint.mjs';
 
 export const fail = (code, message = code) => Object.assign(new Error(message), { code });
 export const hash = value => createHash('sha256').update(value).digest('hex');
@@ -27,7 +28,7 @@ export function within(root, file) {
 export function workspacePath(root, relative = '.', { write = false } = {}) {
   if (typeof relative !== 'string' || relative.includes('\0') || path.isAbsolute(relative)) throw fail('INVALID_PATH');
   const candidate = path.resolve(root, relative);
-  if (!within(root, candidate) || relative.split(/[\\/]/).some(p => ['.bitcode', '.aws', '.ssh', '.gnupg'].includes(p))) throw fail('PATH_DENIED');
+  if (!within(root, candidate) || isExcludedCheckpointPath(relative, root)) throw fail('PATH_DENIED');
   if (write && relative.split(/[\\/]/).includes('.git')) throw fail('PATH_DENIED');
   let existing = candidate;
   while (!existsSync(existing)) existing = path.dirname(existing);

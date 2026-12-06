@@ -47,7 +47,7 @@ Add to `~/.bitcode/config.json` (absolute path to the pinned binary):
 ```
 
 `readOnlyTools` run without approval; `financialTools` use bitcode's payment
-gate (always confirmed; one-shot mode needs `--allow-payments`); every other
+gate (always confirmed, and refused in one-shot mode); every other
 allowed tool asks for normal approval. `kaleido-mcp` exposes each RLN tool twice
 (`wdk_*` and `rln_*`); allow one family only.
 
@@ -61,7 +61,7 @@ node bitcode.mjs -m qvac/bitcode-rgb-4b --profile rgb
 
 In the RGB profile every tool that changes node state (invoices, issuing,
 UTXOs, sends) goes through the payment gate: interactive sessions ask each time,
-one-shot runs refuse them unless `--allow-payments` is passed.
+and one-shot runs refuse them.
 
 Model notes, from testing on this node:
 

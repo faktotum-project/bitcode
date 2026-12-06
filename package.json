@@ -1,6 +1,6 @@
 {
   "name": "bitcode",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "description": "Multi-provider terminal coding and Bitcoin agent with Responses, MCP, managed processes and local skills",
   "type": "module",
   "bin": {
@@ -13,6 +13,7 @@
     "desktop": "npm --prefix desktop start",
     "build:desktop": "npm --prefix desktop run build",
     "dist:desktop": "npm --prefix desktop run dist",
+    "dist:desktop:all": "npm --prefix desktop run dist:linux",
     "test:desktop": "npm --prefix desktop test",
     "start": "node bitcode.mjs",
     "test": "node --test --test-timeout=30000 tests/*.test.mjs",
@@ -22,7 +23,7 @@
     "lint": "node scripts/lint.mjs",
     "build:cdk": "bash scripts/build-cdk.sh",
     "build:wavelength": "bash scripts/build-wavelength.sh",
-    "check": "npm run lint && npm run check:brand && npm test",
+    "check": "npm run lint && npm run typecheck && npm run check:version && npm run check:brand && npm run test:coverage",
     "build:brand": "node brand/build.mjs",
     "check:brand": "node brand/build.mjs --check",
     "doctor": "node bitcode.mjs doctor",
@@ -30,7 +31,11 @@
     "commands": "node bitcode.mjs commands",
     "build:site": "node site/scripts/build.mjs",
     "test:site": "node site/scripts/check.mjs",
-    "test:site:browser": "node site/scripts/browser-check.mjs"
+    "test:site:browser": "node site/scripts/browser-check.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test:coverage": "node scripts/coverage.mjs",
+    "check:version": "node scripts/version.mjs --check",
+    "eval:local": "node scripts/evals/local-models.mjs"
   },
   "license": "MIT",
   "dependencies": {
@@ -40,5 +45,9 @@
     "@scure/bip39": "^1.6.0",
     "@scure/btc-signer": "^1.8.1",
     "ajv": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
   }
 }

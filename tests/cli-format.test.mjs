@@ -20,3 +20,9 @@ test("lists, MCP servers and Sat info have readable empty and filled forms", () 
   assert.match(plain(mcpText([{ name: "docs", ok: true, tools: 3 }])), /● docs\s+3 tools/);
   assert.match(plain(satInfoText({ name: "Node", role: "Bitcoin infrastructure", permissions: { wallet: "deny" }, tools: ["btc_fees"] })), /permissions\s+wallet deny/);
 });
+
+test("statusText includes cached read and write tokens when present", () => {
+  const text = plain(statusText({ model: "anthropic/claude-sonnet-4-6", profile: "code", root: "/w",
+    messages: 6, estimated_tokens: 3200, usage: { input_tokens: 180, output_tokens: 240, cache_read_tokens: 2800, cache_write_tokens: 900 } }));
+  assert.match(text, /cached\s+2,800 read · 900 write/);
+});

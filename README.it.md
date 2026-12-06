@@ -13,6 +13,9 @@
 
 [Sito](https://bitcode-agent.vercel.app/it/) · [Riferimento completo (EN)](docs/reference.md) · [English](README.md)
 
+
+> **IMPORTANTE: Solo fondi di test / spesa su mainnet disattivata in attesa di revisione di sicurezza esterna.** Tutte le operazioni finanziarie funzionano esclusivamente su reti di test.
+
 bitcode è un agente di programmazione per il terminale che sa lavorare anche con
 Bitcoin, Lightning e asset RGB. Funziona con modelli cloud o interamente locali e
 tratta il denaro diversamente dal codice: per impostazione predefinita lavora su
@@ -68,9 +71,12 @@ sessione con `/model` e `/models`.
 | `qvac` | locale | nessuna |
 
 I modelli locali vengono rilevati all'avvio: `/models` elenca quelli installati
-sul tuo computer. Puoi aggiungere qualsiasi endpoint compatibile con OpenAI in
-`~/.bitcode/config.json`. Dettagli in
-[models and providers](docs/reference.md#models-and-providers).
+sul tuo computer con finestra di contesto, capacità (immagini, cache) e
+consigli hardware da `npm run eval:local`. Puoi aggiungere qualsiasi endpoint
+compatibile con OpenAI in `~/.bitcode/config.json`. Le sessioni Anthropic
+usano il prompt caching (`cache_control`), le sessioni lunghe si compattano in
+automatico dopo il salvataggio e la CLI accetta `@immagine.png` sui modelli con
+visione. Dettagli in [models and providers](docs/reference.md#models-and-providers).
 
 ### Inferenza locale con QVAC
 
@@ -107,39 +113,46 @@ fondi di test su Signet (Mutinynet). Vedi [configurazione del nodo](integrations
 
 ## Sicurezza e approvazioni
 
-- **Reti di test per impostazione predefinita.** Il percorso protetto
-  `bitcode finance` accetta solo signet, testnet e testnet4. Gli strumenti del
-  wallet rifiutano le trasmissioni su mainnet, a meno che tu non imposti
-  `bitcoin.allowMainnetSpend=true`.
-- **Approvi ogni pagamento.** Gli strumenti finanziari chiedono sempre conferma,
-  in ogni modalità di permessi. Le esecuzioni a comando singolo li rifiutano se
-  non passi `--allow-payments`.
-- **Limiti nel codice.** `bitcode finance policy` imposta i limiti per
-  pagamento, giornaliero, commissioni e riserva, in satoshi. Un modello può solo
-  *preparare* una proposta; `bitcode finance execute` mostra il pagamento esatto
-  e ti chiede di digitarne l'ID.
-- **Annulla per il codice.** `/diff` e `/undo` ripristinano i file modificati
-  dall'ultimo turno dell'agente.
-- **Shell isolata.** In `full-auto` i comandi shell girano dentro Bubblewrap,
-  senza rete e con scrittura consentita solo nel progetto e in `/tmp`.
+- Pagamenti solo su reti di test: il motore finanziario unico (`bitcode finance`)
+  accetta Bitcoin (signet, testnet, testnet4), Lightning (signet/Mutinynet,
+  testnet, regtest), mint Cashu di test verificate e nodi RGB di test verificati.
+- Strumenti di spesa solo preparatori: `wallet_send`, `ln_invoice_pay`,
+  `cashu_send`, `cashu_melt` e `send_asset` (RGB) preparano solo una proposta
+  vincolata. Le esecuzioni a comando singolo non approvano mai un pagamento.
+- Limiti imposti nel codice: `bitcode finance policy` fissa i limiti per
+  pagamento, giornaliero, commissioni e riserva in satoshi; i trasferimenti RGB
+  convertono gli importi in unità base esatte con `BigInt` dentro bitcode.
+  `bitcode finance execute` e la card del Desktop mostrano gli stessi campi e
+  richiedono conferma umana a uso singolo con lock tra processi e audit durevole.
+- Checkpoint sicuri e redazione: `/diff` e `/undo` (CLI e Desktop) escludono
+  `.bitcode`, stato finanziario e cartelle di segreti, così un rollback del
+  codice non ripristina mai approvazioni né budget. I risultati degli strumenti
+  redigono chiavi, frasi di recupero, credenziali e token bearer Cashu.
+- Shell isolata ed egress controllato: in `full-auto` la shell gira dentro
+  Bubblewrap senza ereditare chiavi API. `web_search` è opzionale e sempre
+  disattivato in `--finance` e `localOnly`, e il rilevatore anti-loop ferma in
+  modo pulito i cicli ripetuti dei modelli piccoli.
 
 I comandi shell e i plugin di cui ti fidi possono comunque accedere al tuo
 computer: il controllo sui pagamenti è una regola degli strumenti, non un
-sandbox del sistema operativo. Vedi
-[execution and approval policy](docs/reference.md#execution-and-approval-policy)
-e [financial proposals](docs/reference.md#financial-proposals-phase-1-testnet-path).
+sandbox del sistema operativo. Vedi [ARCHITECTURE.md](ARCHITECTURE.md),
+[docs/security-audit-1.0.md](docs/security-audit-1.0.md) e
+[financial proposals](docs/reference.md#financial-proposals-test-networks-only).
 
 ## App desktop (Linux)
 
-La release **v0.3.0** comprende **Desktop 0.3.0** e **CLI 0.4.0**. I due
-pacchetti hanno versioni indipendenti. Vedi il [registro dei collaudi](docs/releases/0.3.0.md).
+CLI e Desktop condividono ora un solo numero di versione (`npm run check:version`)
+verso la release 1.0. Vedi il [registro dei collaudi 1.0](docs/releases/1.0.md).
 
-Lo stesso agente in un ambiente Electron: progetti, editor, Git, terminale, un
-worker dell'agente isolato con Bubblewrap, un wallet Bitcoin di test e sessioni
-del wallet RGB con approvazione dei pagamenti.
+Lo stesso agente e lo stesso registro condiviso di strumenti file girano in un
+ambiente Electron: progetti, editor, Git, terminale, worker isolato con
+Bubblewrap, attach da CLI (`bitcode attach` su socket Unix `0600`), controllo
+aggiornamenti verificato con checksum e firma (mai silenzioso) e review card su
+reti di test per Bitcoin, Lightning, Cashu e RGB.
 
 ```bash
-npm run dist:desktop              # crea desktop/release/bitcode-desktop_<versione>_amd64.deb
+npm run dist:desktop              # crea il pacchetto .deb
+npm run dist:desktop:all          # crea .deb, .rpm e AppImage (amd64/arm64 in CI)
 sudo apt install ./desktop/release/bitcode-desktop_*_amd64.deb
 bitcode-desktop                   # oppure: bitcode desktop
 ```
@@ -197,8 +210,9 @@ Vedi [docs/sats.md](docs/sats.md).
 ## Sviluppo
 
 ```bash
-npm run check          # lint + test
+npm run check          # lint + typecheck + versione + brand + copertura test
 npm run test:desktop   # test dell'app desktop
+npm run eval:local -- --mock
 ```
 
 La CI gira su Node 22 e 24. Struttura del codice: [ARCHITECTURE.md](ARCHITECTURE.md)

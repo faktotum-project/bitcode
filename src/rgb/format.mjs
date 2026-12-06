@@ -3,6 +3,80 @@
 // USDT" instead of 100), so bitcode adds exact display values itself.
 
 const BALANCE_KEYS = ["settled", "future", "spendable", "offchain_outbound", "offchain_inbound"];
+const MAX_SAFE_UNITS = BigInt(Number.MAX_SAFE_INTEGER);
+const PLAIN_DECIMAL = /^\d+(?:\.\d+)?$/;
+const PLAIN_INTEGER = /^\d+$/;
+
+function assertPrecision(precision) {
+  if (!Number.isSafeInteger(precision) || precision < 0 || precision > 18) {
+    throw new Error("precision must be an integer between 0 and 18");
+  }
+}
+
+/**
+ * Exact integer base-unit conversion from human display units (or `{ rawUnits }`)
+ * using pure BigInt arithmetic with zero floating-point scaling.
+ *
+ * By default rejects results exceeding `Number.MAX_SAFE_INTEGER` (pass
+ * `{ maxUnits: null }` when an explicit BigInt above `MAX_SAFE_INTEGER` is needed).
+ *
+ * @param {string | number | bigint | { rawUnits: string | number | bigint }} amount
+ * @param {number} precision
+ * @param {{ maxUnits?: bigint | null }} [options]
+ * @returns {bigint}
+ */
+export function parseUnits(amount, precision, { maxUnits = MAX_SAFE_UNITS } = {}) {
+  assertPrecision(precision);
+  if (maxUnits !== null && (typeof maxUnits !== "bigint" || maxUnits <= 0n)) {
+    throw new Error("maxUnits must be a positive BigInt or null");
+  }
+  let units;
+  if (amount && typeof amount === "object" && !Array.isArray(amount) && "rawUnits" in amount) {
+    const raw = amount.rawUnits;
+    if (typeof raw === "bigint") {
+      units = raw;
+    } else if (typeof raw === "number") {
+      if (!Number.isSafeInteger(raw) || raw <= 0) throw new Error("rawUnits must be a positive safe integer");
+      units = BigInt(raw);
+    } else if (typeof raw === "string") {
+      const text = raw.trim();
+      if (!text) throw new Error("rawUnits is required");
+      if (/[eE]/.test(text)) throw new Error("scientific notation is not allowed for rawUnits");
+      if (!PLAIN_INTEGER.test(text)) throw new Error("rawUnits must be a positive integer");
+      units = BigInt(text);
+    } else {
+      throw new Error("rawUnits must be a positive integer");
+    }
+  } else {
+    let text;
+    if (typeof amount === "bigint") {
+      if (amount <= 0n) throw new Error("amount must be greater than zero");
+      text = amount.toString();
+    } else if (typeof amount === "number") {
+      if (!Number.isFinite(amount)) throw new Error("amount must be a finite positive number");
+      if (amount <= 0) throw new Error("amount must be greater than zero");
+      text = String(amount);
+    } else if (typeof amount === "string") {
+      text = amount.trim();
+      if (!text) throw new Error("amount is required");
+    } else {
+      throw new Error("amount must be a positive decimal string or number");
+    }
+    if (/[eE]/.test(text)) throw new Error("scientific notation is not allowed; pass a plain decimal amount");
+    if (!PLAIN_DECIMAL.test(text)) throw new Error("amount must be a positive plain decimal number");
+    const [whole, frac = ""] = text.split(".");
+    if (frac.length > precision) {
+      throw new Error(`amount "${text}" has ${frac.length} decimal places, exceeding asset precision ${precision}`);
+    }
+    const scale = 10n ** BigInt(precision);
+    units = BigInt(whole) * scale + BigInt((frac + "0".repeat(precision - frac.length)) || "0");
+  }
+  if (units <= 0n) throw new Error("amount must be greater than zero");
+  if (maxUnits !== null && units > maxUnits) {
+    throw new Error(`amount in base units (${units}) exceeds safe integer limit`);
+  }
+  return units;
+}
 
 // Exact integer division by 10^precision, without floating point.
 export function formatUnits(raw, precision) {
@@ -27,13 +101,36 @@ function display(balance, precision, ticker) {
 
 // rgb:~/~/~/<recipient>?expiry=...&endpoints=a,b — the recipient is a blinded
 // UTXO (utxob) or a witness output (wvout) on some network prefix.
-const INVOICE = /rgb:[^\s?]*?\/((?:[a-z]+):(?:utxob|wvout):[A-Za-z0-9_~-]+)(?:\?([^\s]*))?/;
+const INVOICE = /rgb:([^\s?/]*?)\/[^\s?]*?\/((?:[a-z0-9]+):(?:utxob|wvout):[A-Za-z0-9_~-]+)(?:\?([^\s]*))?/;
 
 export function parseRgbInvoice(text) {
   const match = typeof text === "string" && text.match(INVOICE);
   if (!match) return null;
-  const endpoints = new URLSearchParams(match[2] || "").get("endpoints");
-  return { recipient_id: match[1], transport_endpoints: endpoints ? endpoints.split(",").filter(Boolean) : [] };
+  const endpoints = new URLSearchParams(match[3] || "").get("endpoints");
+  return { recipient_id: match[2], transport_endpoints: endpoints ? endpoints.split(",").filter(Boolean) : [] };
+}
+
+export function parseRgbInvoiceDetails(text) {
+  const match = typeof text === "string" && text.match(INVOICE);
+  if (!match) return null;
+  const params = new URLSearchParams(match[3] || "");
+  const endpoints = params.get("endpoints");
+  const rawExpiry = params.get("expiry");
+  let expiresAt = null;
+  if (rawExpiry !== null) {
+    if (!/^\d+$/.test(rawExpiry) || Number(rawExpiry) <= 0) throw new Error("RGB invoice has an invalid expiry timestamp");
+    expiresAt = new Date(Number(rawExpiry) * 1000).toISOString();
+  }
+  const [prefix, kind] = match[2].split(":");
+  const contractPart = match[1] && match[1] !== "~" ? `rgb:${match[1].replace(/^rgb:/, "")}` : null;
+  return {
+    recipient_id: match[2],
+    transport_endpoints: endpoints ? endpoints.split(",").filter(Boolean) : [],
+    prefix,
+    kind,
+    contract_id: contractPart,
+    expires_at: expiresAt,
+  };
 }
 
 // Small models copy the wrong field out of an invoice (an endpoint ended up as
@@ -41,10 +138,15 @@ export function parseRgbInvoice(text) {
 // itself, wherever the model put it, and refuse assets the node never listed.
 export function prepareRgbSend(args, knownAssets) {
   const invoice = Object.values(args || {}).map(parseRgbInvoice).find(Boolean)
-    || (/^[a-z]+:(utxob|wvout):/.test(args?.recipient_id || "") ? { recipient_id: args.recipient_id, transport_endpoints: args.transport_endpoints || [] } : null);
+    || (/^[a-z0-9]+:(utxob|wvout):[A-Za-z0-9_~-]+$/.test(args?.recipient_id || "") ? { recipient_id: args.recipient_id, transport_endpoints: args.transport_endpoints || [] } : null);
   if (!invoice) throw new Error("pass the receiver's full RGB invoice (rgb:...) as recipient_id");
   if (invoice.recipient_id.includes(":wvout:")) throw new Error("witness (wvout) invoices are not supported by this node tool; ask the receiver for a blinded (utxob) invoice");
   if (knownAssets && !knownAssets.has(args.asset_id)) throw new Error(`asset ${args.asset_id} is not held by this node; list assets first and use its full asset ID`);
+  const meta = knownAssets instanceof Map ? knownAssets.get(args.asset_id) : null;
+  if (args?.amount !== undefined) {
+    if (meta && Number.isSafeInteger(meta.precision)) parseUnits(args.amount, meta.precision);
+    else parseUnits(args.amount, 18, { maxUnits: null });
+  }
   const { invoice: _, ...rest } = args;
   return { ...rest, recipient_id: invoice.recipient_id, ...(invoice.transport_endpoints.length ? { transport_endpoints: invoice.transport_endpoints } : {}) };
 }
@@ -82,6 +184,7 @@ export function createRgbFormatter() {
     return JSON.stringify(annotate(data, args), null, 2);
   }
   format.knownAssetIds = () => new Set([...assets.keys()].filter(key => key.startsWith("rgb:")));
+  format.assetsMap = () => new Map([...assets.entries()].filter(([key]) => key.startsWith("rgb:")));
   format.asset = id => assets.get(id) || null;
   return format;
 }

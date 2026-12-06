@@ -26,6 +26,39 @@ export function readClipboard({ env = process.env, primary = false } = {}) {
   return null;
 }
 
+const MAX_CLIPBOARD_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function imageTools(env, platform, hasCommand) {
+  const list = [];
+  if (env.WAYLAND_DISPLAY) list.push(["wl-paste", ["--type", "image/png"]]);
+  if (env.DISPLAY) list.push(["xclip", ["-selection", "clipboard", "-t", "image/png", "-o"]]);
+  if (platform === "darwin") list.push(["pngpaste", ["-"]]);
+  return list.filter(([cmd]) => hasCommand(cmd));
+}
+
+// -> { mediaType: "image/png", dataBase64, bytes } or null when unavailable or no image is on clipboard.
+export function readClipboardImage({
+  env = process.env,
+  platform = process.platform,
+  spawn = spawnSync,
+  hasCommand = (command) => spawn("sh", ["-c", `command -v ${command}`], { stdio: "ignore" }).status === 0,
+  maxBytes = MAX_CLIPBOARD_IMAGE_BYTES,
+} = {}) {
+  for (const [cmd, args] of imageTools(env, platform, hasCommand)) {
+    let result;
+    try {
+      result = spawn(cmd, args, { encoding: null, timeout: 2000, maxBuffer: maxBytes + 1024, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      continue;
+    }
+    if (!result || result.error || result.status !== 0 || !result.stdout) continue;
+    const buf = Buffer.isBuffer(result.stdout) ? result.stdout : Buffer.from(result.stdout);
+    if (!buf.length || buf.length > maxBytes) continue;
+    return { mediaType: "image/png", dataBase64: buf.toString("base64"), bytes: buf.length };
+  }
+  return null;
+}
+
 // Copies through OSC 52 (terminal) and the first working system tool. -> true if a tool accepted it.
 export function writeClipboard(text, { env = process.env, write = (s) => process.stdout.write(s) } = {}) {
   write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);

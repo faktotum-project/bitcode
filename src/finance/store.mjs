@@ -1,9 +1,20 @@
+// @ts-check
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
 import path from "node:path";
 import { bitcodeHome } from "../paths.mjs";
 
-const STATES = new Set(["prepared", "executing", "submitted", "confirmed", "unknown", "rejected"]);
+const STATES = new Set(["prepared", "executing", "submitted", "confirmed", "unknown", "rejected", "failed"]);
+export const ACTIVE_STATES = Object.freeze(new Set(["prepared", "executing", "submitted", "unknown"]));
+const RELEASED_STATES = new Set(["rejected", "failed"]);
+const STATE_VERSION = 2;
+const LOCK_TIMEOUT_MS = 10_000;
+const LOCK_RETRY_MS = 25;
+// Execution outcome fields change after preparation; every other field is
+// bound to the approval through the proposal id.
+export const OUTCOME_FIELDS = Object.freeze(new Set(["txid", "sendStartedAt", "feePaidSats", "preimage", "failureReason", "token", "tokenHash"]));
+const UNHASHED_FIELDS = new Set(["id", "status", ...OUTCOME_FIELDS]);
+
 const integer = (value, label) => {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${label} must be a nonnegative safe integer in sats`);
@@ -41,7 +52,30 @@ function atomicJson(file, value) {
   try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
 }
 
-export function openFinanceStore(root = process.cwd()) {
+function appendDurable(file, lines) {
+  const fd = openSync(file, "a", 0o600);
+  try {
+    appendFileSync(fd, lines.map(line => JSON.stringify(line) + "\n").join(""));
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
+
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function acquireLock(lock, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try { return openSync(lock, "wx", 0o600); }
+    catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (Date.now() >= deadline) throw new Error(`financial state is locked at ${lock}; inspect the owner before recovery`);
+      pause(LOCK_RETRY_MS);
+    }
+  }
+}
+
+/** @param {string} [root] @param {{ lockTimeoutMs?: number }} [options] */
+export function openFinanceStore(root = process.cwd(), { lockTimeoutMs = LOCK_TIMEOUT_MS } = {}) {
   const dir = financeDir(root);
   const checkBoundary = () => {
     const realDir = realpathSync(dir);
@@ -49,36 +83,44 @@ export function openFinanceStore(root = process.cwd()) {
     if (realDir === realRoot || realDir.startsWith(realRoot + path.sep)) throw new Error("finance state resolves inside the project workspace");
   };
   const file = path.join(dir, "state.json");
+  const auditFile = path.join(dir, "audit.jsonl");
   const lock = path.join(dir, "lock");
-  const empty = () => ({ version: 1, policy: null, policyVersion: 0, proposals: [] });
+  const empty = () => ({ version: STATE_VERSION, policy: null, policyVersion: 0, proposals: [] });
   const read = () => {
     if (!existsSync(dir)) return empty();
     checkBoundary();
     const data = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : empty();
-    if (data.version !== 1 || !Array.isArray(data.proposals)) throw new Error("invalid financial state; execution denied");
+    if (![1, STATE_VERSION].includes(data.version) || !Array.isArray(data.proposals)) throw new Error("invalid financial state; execution denied");
     if (data.policy != null) validatePolicy(data.policy);
     if (!Number.isSafeInteger(data.policyVersion) || data.policyVersion < 0) throw new Error("invalid financial policy version; execution denied");
     if (data.proposals.some(p => !STATES.has(p.status))) throw new Error("invalid financial proposal state; execution denied");
     if (data.proposals.some(p => proposalId(p) !== p.id)) throw new Error("financial proposal integrity check failed; execution denied");
     return data;
   };
+  /** @template T @param {(state: any, audit: (type: string, id: string | null, detail?: object) => void) => T} fn @returns {T} */
   const update = fn => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     checkBoundary();
     chmodSync(dir, 0o700);
-    let fd;
-    try { fd = openSync(lock, "wx", 0o600); }
-    catch (err) { if (err.code === "EEXIST") throw new Error(`financial state is locked at ${lock}; inspect the owner before recovery`); throw err; }
+    const fd = acquireLock(lock, lockTimeoutMs);
     try {
       writeFileSync(fd, `${process.pid}\n`);
       fsyncSync(fd);
       const state = read();
-      const result = fn(state);
+      const events = [];
+      const result = fn(state, (type, id, detail = {}) => events.push({ at: new Date().toISOString(), type, id, ...detail }));
+      if (state.events?.length) events.unshift(...state.events);
+      delete state.events;
+      state.version = STATE_VERSION;
+      if (events.length) appendDurable(auditFile, events);
       atomicJson(file, state);
       return result;
     } finally { closeSync(fd); rmSync(lock, { force: true }); }
   };
-  return { dir, file, read, update };
+  const audit = () => existsSync(auditFile)
+    ? readFileSync(auditFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+    : [];
+  return { dir, file, auditFile, read, update, audit };
 }
 
 export function recoverFinanceLock(root = process.cwd()) {
@@ -93,22 +135,40 @@ export function recoverFinanceLock(root = process.cwd()) {
   return true;
 }
 
-export function proposalId(proposal) {
-  const canonical = JSON.stringify({ network: proposal.network, wallet: proposal.wallet, to: proposal.to, amountSats: proposal.amountSats, feeSats: proposal.feeSats, feeRate: proposal.feeRate, balanceSats: proposal.balanceSats, outpoints: proposal.outpoints, psbt: proposal.psbt, policyVersion: proposal.policyVersion, createdAt: proposal.createdAt, expiresAt: proposal.expiresAt });
-  return createHash("sha256").update(canonical).digest("hex");
+const canonical = value => Array.isArray(value)
+  ? `[${value.map(canonical).join(",")}]`
+  : value && typeof value === "object"
+    ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`
+    : JSON.stringify(value ?? null);
+
+function legacyBitcoinProposalId(proposal) {
+  const fields = { network: proposal.network, wallet: proposal.wallet, to: proposal.to, amountSats: proposal.amountSats, feeSats: proposal.feeSats, feeRate: proposal.feeRate, balanceSats: proposal.balanceSats, outpoints: proposal.outpoints, psbt: proposal.psbt, policyVersion: proposal.policyVersion, createdAt: proposal.createdAt, expiresAt: proposal.expiresAt };
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
+
+export function proposalId(proposal) {
+  if (!proposal.rail) return legacyBitcoinProposalId(proposal);
+  const bound = Object.fromEntries(Object.entries(proposal).filter(([key]) => !UNHASHED_FIELDS.has(key)));
+  return createHash("sha256").update(canonical(bound)).digest("hex");
+}
+
+export const railOf = proposal => proposal.rail || "bitcoin";
+export const reservedSats = proposal => BigInt(proposal.amountSats ?? 0) + BigInt(proposal.feeLimitSats ?? proposal.feeSats ?? 0);
 
 export function checkPolicy(policy, proposal, state, now = new Date()) {
   validatePolicy(policy);
-  if (proposal.amountSats > policy.maxPaymentSats) throw new Error("payment exceeds per-payment limit");
-  if (proposal.feeSats > policy.maxFeeSats) throw new Error("fee exceeds maximum");
-  const day = now.toISOString().slice(0, 10);
-  const spent = state.proposals.filter(p => p.status !== "rejected" && (p.createdAt?.startsWith(day) || ["prepared", "executing", "submitted", "unknown"].includes(p.status)))
-    .reduce((sum, p) => sum + BigInt(p.amountSats) + BigInt(p.feeSats), 0n);
-  if (spent + BigInt(proposal.amountSats) + BigInt(proposal.feeSats) > BigInt(policy.dailyLimitSats)) throw new Error("daily limit or existing reservations exceeded");
-  const reserved = state.proposals.filter(p => ["prepared", "executing", "submitted", "unknown"].includes(p.status))
-    .reduce((sum, p) => sum + BigInt(p.amountSats) + BigInt(p.feeSats), 0n);
-  if (BigInt(proposal.balanceSats) - reserved - BigInt(proposal.amountSats) - BigInt(proposal.feeSats) < BigInt(policy.minReserveSats)) throw new Error("minimum reserve would be breached");
+  if ((proposal.amountSats ?? 0) > policy.maxPaymentSats) throw new Error("payment exceeds per-payment limit");
+  if ((proposal.feeLimitSats ?? proposal.feeSats ?? 0) > policy.maxFeeSats) throw new Error("fee exceeds maximum");
+  const satsNeeded = reservedSats(proposal);
+  if (satsNeeded > 0n) {
+    const day = now.toISOString().slice(0, 10);
+    const spent = state.proposals.filter(p => !RELEASED_STATES.has(p.status) && (p.createdAt?.startsWith(day) || ACTIVE_STATES.has(p.status)))
+      .reduce((sum, p) => sum + reservedSats(p), 0n);
+    if (spent + satsNeeded > BigInt(policy.dailyLimitSats)) throw new Error("daily limit or existing reservations exceeded");
+    const reserved = state.proposals.filter(p => ACTIVE_STATES.has(p.status) && railOf(p) === railOf(proposal))
+      .reduce((sum, p) => sum + reservedSats(p), 0n);
+    if (BigInt(proposal.balanceSats) - reserved - satsNeeded < BigInt(policy.minReserveSats)) throw new Error("minimum reserve would be breached");
+  }
 }
 
 export function assertProposal(state, id, expected = "prepared") {

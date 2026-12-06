@@ -11,6 +11,10 @@ export function keyValues(rows) {
 }
 
 export function statusText(s) {
+  const cacheParts = [
+    s.usage?.cache_read_tokens ? `${n(s.usage.cache_read_tokens)} read` : null,
+    s.usage?.cache_write_tokens ? `${n(s.usage.cache_write_tokens)} write` : null,
+  ].filter(Boolean);
   const lines = [t.label("Session"), ...keyValues([
     ["model", s.model], ["profile", s.profile], ["root", s.root],
     ["permissions", s.permissions ? `${s.permissions.mode}${s.permissions.allow.length ? ` · allow ${s.permissions.allow.join(", ")}` : ""}` : undefined],
@@ -18,6 +22,7 @@ export function statusText(s) {
   ]), t.label("Context"), ...keyValues([
     ["messages", n(s.messages)], ["estimated", `${n(s.estimated_tokens)} tokens`],
     ["used", `↑${n(s.usage.input_tokens)} ↓${n(s.usage.output_tokens)} tokens`],
+    ...(cacheParts.length ? [["cached", cacheParts.join(" · ")]] : []),
   ])];
   if (s.commands?.length) lines.push(t.label("Project commands"), ...s.commands.map((c) => `  ${t.body(typeof c === "string" ? c : c.command || c.name || JSON.stringify(c))}`));
   if (s.plan?.steps?.length) {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatUnits, createRgbFormatter, describeRgbSend, parseRgbInvoice, prepareRgbSend } from "../src/rgb/format.mjs";
+import { formatUnits, parseUnits, createRgbFormatter, describeRgbSend, parseRgbInvoice, parseRgbInvoiceDetails, prepareRgbSend } from "../src/rgb/format.mjs";
 import { rgbTools } from "../src/rgb/tools.mjs";
 
 const USDT = "rgb:lX~ToKsO-Iup7dJ5-UM794sA-9WD21ge-VHYzBGb-E9PA_h0";
@@ -13,6 +13,15 @@ test("formatUnits divides exactly by 10^precision", () => {
   assert.equal(formatUnits("18446744073709551615", 9), "18446744073.709551615");
   assert.equal(formatUnits(5, -1), null);
   assert.equal(formatUnits("x", 2), null);
+});
+
+test("parseUnits converts display units cleanly without floating point", () => {
+  assert.equal(parseUnits("12.5", 6), 12_500_000n);
+  assert.equal(parseUnits(2, 6), 2_000_000n);
+  assert.equal(parseUnits({ rawUnits: "2500000" }, 6), 2_500_000n);
+  assert.throws(() => parseUnits("1.1234567", 6), /exceeding asset precision 6/);
+  assert.throws(() => parseUnits("1e-6", 6), /scientific notation/);
+  assert.throws(() => parseUnits("9007199254.740992", 6), /safe integer limit/);
 });
 
 test("asset lists gain balance_display; later lookups by ID or ticker reuse the precision", () => {
@@ -56,6 +65,11 @@ test("prepareRgbSend takes the recipient from the invoice, not from the model's 
   assert.throws(() => prepareRgbSend({ asset_id: USDT, amount: 5, recipient_id: "rpcs://proxy" }, known), /full RGB invoice/);
   assert.throws(() => prepareRgbSend({ asset_id: "rgb:invented", amount: 5, recipient_id: BLINDED }, known), /not held by this node/);
   assert.throws(() => prepareRgbSend({ asset_id: USDT, amount: 5, recipient_id: "rgb:~/~/~/sbc:wvout:abc" }, known), /witness/);
+  const meta = new Map([[USDT, { precision: 6, ticker: "USDT" }]]);
+  assert.equal(prepareRgbSend({ asset_id: USDT, amount: "2.5", recipient_id: BLINDED }, meta).recipient_id, fixed.recipient_id);
+  assert.throws(() => prepareRgbSend({ asset_id: USDT, amount: "2.1234567", recipient_id: BLINDED }, meta), /exceeding asset precision 6/);
+  assert.equal(parseRgbInvoiceDetails(BLINDED).prefix, "sbc");
+  assert.equal(parseRgbInvoiceDetails(BLINDED).kind, "utxob");
 });
 
 test("describeRgbSend gives one deterministic approval line", () => {

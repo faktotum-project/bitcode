@@ -85,6 +85,7 @@ export function coinjoinTools(config) {
     {
       name: "cj_wallet_drain",
       mutating: true,
+      effect: "value-moving",
       description:
         "Sweep ALL funds from the temporary CoinJoin wallet to the given address, leaving zero change (G4). Used to return funds if CoinJoin can't proceed, or as final payout. Set broadcast=true to actually send.",
       parameters: {

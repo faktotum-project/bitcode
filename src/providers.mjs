@@ -183,14 +183,57 @@ function eventJSON(data) {
   return ev;
 }
 
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object") return undefined;
+  const input = Number(raw.input_tokens ?? raw.prompt_tokens) || 0;
+  const output = Number(raw.output_tokens ?? raw.completion_tokens) || 0;
+  const usage = { input_tokens: input, output_tokens: output };
+  const cacheRead = raw.cache_read_tokens ?? raw.cache_read_input_tokens ?? raw.prompt_tokens_details?.cached_tokens ?? raw.input_tokens_details?.cached_tokens;
+  const cacheWrite = raw.cache_write_tokens ?? raw.cache_creation_input_tokens;
+  if (Number.isFinite(cacheRead)) usage.cache_read_tokens = cacheRead;
+  if (Number.isFinite(cacheWrite)) usage.cache_write_tokens = cacheWrite;
+  return usage;
+}
+
 // ---- OpenAI Chat Completions (and compatible servers: Ollama, Groq, ...) ----
+
+function toOpenAIUserContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b?.type === "image" && b.mediaType && b.dataBase64) {
+      return { type: "image_url", image_url: { url: `data:${b.mediaType};base64,${b.dataBase64}` } };
+    }
+    return b;
+  });
+}
+
+function toResponsesUserContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b?.type === "text") return { type: "input_text", text: b.text };
+    if (b?.type === "image" && b.mediaType && b.dataBase64) {
+      return { type: "input_image", image_url: `data:${b.mediaType};base64,${b.dataBase64}` };
+    }
+    return b;
+  });
+}
+
+function toAnthropicUserContent(content) {
+  if (!Array.isArray(content)) return [{ type: "text", text: content }];
+  return content.map((b) => {
+    if (b?.type === "image" && b.mediaType && b.dataBase64 && !b.source) {
+      return { type: "image", source: { type: "base64", media_type: b.mediaType, data: b.dataBase64 } };
+    }
+    return { ...b };
+  });
+}
 
 function toOpenAIMessages(system, messages, provider, model) {
   const out = [];
   if (system) out.push({ role: "system", content: system });
   for (const m of messages) {
     if (m.role === "user") {
-      out.push({ role: "user", content: m.content });
+      out.push({ role: "user", content: toOpenAIUserContent(m.content) });
     } else if (m.role === "assistant") {
       const msg = { role: "assistant", content: m.content || "" };
       const state = m.providerState;
@@ -286,7 +329,7 @@ async function callOpenAIOnce({ provider, model, apiKey, system, messages, tools
     onChunk?.();
     if (data === "[DONE]") { complete = true; break; }
     const json = eventJSON(data);
-    if (json.usage) usage = { input_tokens: json.usage.prompt_tokens || 0, output_tokens: json.usage.completion_tokens || 0 };
+    if (json.usage) usage = normalizeUsage(json.usage);
     const reason = json.choices?.[0]?.finish_reason;
     if (reason === "content_filter") throw new Error(`model response incomplete: ${reason}`);
     if (reason === "length") incomplete = "length";
@@ -328,7 +371,7 @@ async function completionResult(res, provider, model, onDelta, onChunk) {
   const json = eventJSON(raw);
   const choice = json.choices?.[0];
   if (!choice?.message) throw new Error("provider returned no completion");
-  const usage = json.usage ? { input_tokens: json.usage.prompt_tokens || 0, output_tokens: json.usage.completion_tokens || 0 } : undefined;
+  const usage = normalizeUsage(json.usage);
   const text = typeof choice.message.content === "string" ? choice.message.content : "";
   const reasoningContent = choice.message.reasoning ?? choice.message.reasoning_content;
   const providerState = openAIProviderState(provider, model, reasoningContent);
@@ -351,7 +394,7 @@ function parseArgs(raw) {
 async function callResponses({ provider, model, apiKey, system, messages, tools, onDelta, signal }) {
   const input = [];
   for (const m of messages) {
-    if (m.role === "user") input.push({ role: "user", content: m.content });
+    if (m.role === "user") input.push({ role: "user", content: toResponsesUserContent(m.content) });
     else if (m.role === "tool") input.push({ type: "function_call_output", call_id: m.toolCallId, output: String(m.content) });
     else if (m.role === "assistant") {
       if (m.providerState?.api === "responses" && m.providerState.baseURL === provider.baseURL && m.providerState.model === model) input.push(...m.providerState.output);
@@ -379,7 +422,7 @@ async function callResponses({ provider, model, apiKey, system, messages, tools,
   if (!response || response.status !== "completed") throw new Error("Responses stream ended before completion");
   const output = response.output || [];
   if (!text) { text = output.filter(x => x.type === "message").flatMap(x => x.content || []).filter(x => x.type === "output_text" || x.type === "refusal").map(x => x.text || x.refusal).join(""); if (text) onDelta?.(text); }
-  return { text, usage: response.usage,
+  return { text, usage: normalizeUsage(response.usage),
     toolCalls: output.filter(x => x.type === "function_call").map(x => ({ id: x.call_id, name: x.name, args: parseArgs(x.arguments) })),
     providerState: { api: "responses", baseURL: provider.baseURL, model, output },
   };
@@ -387,11 +430,38 @@ async function callResponses({ provider, model, apiKey, system, messages, tools,
 
 // ---- Anthropic Messages API ----
 
-function toAnthropicMessages(messages) {
+function hasCacheableBlock(msg) {
+  return Boolean(msg?.content?.some((b) => b.type !== "text" || Boolean(b.text)));
+}
+
+function markCacheBlock(msg) {
+  if (!msg?.content?.length) return false;
+  for (let i = msg.content.length - 1; i >= 0; i--) {
+    const b = msg.content[i];
+    if (b.type === "text" && !b.text) continue;
+    msg.content[i] = { ...b, cache_control: { type: "ephemeral" } };
+    return true;
+  }
+  return false;
+}
+
+function toAnthropicSystem(system, { cache = true } = {}) {
+  if (!system) return undefined;
+  if (typeof system === "string") {
+    if (!system.length) return undefined;
+    return cache ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] : system;
+  }
+  if (Array.isArray(system) && system.length) {
+    return system.map((b, i) => (cache && i === system.length - 1 ? { ...b, cache_control: { type: "ephemeral" } } : { ...b }));
+  }
+  return undefined;
+}
+
+function toAnthropicMessages(messages, { cache = true } = {}) {
   const raw = [];
   for (const m of messages) {
     if (m.role === "user") {
-      raw.push({ role: "user", content: [{ type: "text", text: m.content }] });
+      raw.push({ role: "user", content: toAnthropicUserContent(m.content) });
     } else if (m.role === "assistant") {
       const blocks = [];
       if (m.content) blocks.push({ type: "text", text: m.content });
@@ -414,6 +484,17 @@ function toAnthropicMessages(messages) {
     if (last && last.role === msg.role) last.content.push(...msg.content);
     else merged.push({ role: msg.role, content: [...msg.content] });
   }
+  if (cache && merged.length) {
+    // Keep up to 2 message breakpoints (previous stable user/tool turn + active tail)
+    // so total breakpoints stay <= 4 (system + tools + 2 messages).
+    const userIndices = [];
+    for (let i = 0; i < merged.length; i++) {
+      if (merged[i].role === "user" && hasCacheableBlock(merged[i])) userIndices.push(i);
+    }
+    if (userIndices.length >= 2) markCacheBlock(merged[userIndices[userIndices.length - 2]]);
+    if (userIndices.length >= 1) markCacheBlock(merged[userIndices[userIndices.length - 1]]);
+    if (merged.at(-1)?.role === "assistant") markCacheBlock(merged.at(-1));
+  }
   return merged;
 }
 
@@ -422,18 +503,21 @@ async function callAnthropic({ provider, model, apiKey, system, messages, tools,
     throw new Error(`missing API key for anthropic: run \`bitcode login anthropic\`, set ${provider.keyEnv}, or pick a local model with /models`);
   }
   const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const caching = provider.promptCaching !== false;
 
   const body = {
     model,
     max_tokens: provider.maxOutputTokens || DEFAULT_MAX_TOKENS,
-    messages: toAnthropicMessages(messages),
+    messages: toAnthropicMessages(messages, { cache: caching }),
   };
-  if (system) body.system = system;
+  const anthropicSystem = toAnthropicSystem(system, { cache: caching });
+  if (anthropicSystem !== undefined) body.system = anthropicSystem;
   if (tools?.length) {
-    body.tools = tools.map((t) => ({
+    body.tools = tools.map((t, i) => ({
       name: t.name,
       description: t.description,
       input_schema: t.parameters,
+      ...(caching && i === tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
     }));
   }
 
@@ -441,13 +525,13 @@ async function callAnthropic({ provider, model, apiKey, system, messages, tools,
 
   let text = "";
   let complete = false;
-  let usage = {};
+  let usage = {}, hasUsage = false;
   const blocks = []; // by content-block index
   for await (const data of sseEvents(res)) {
     const ev = eventJSON(data);
     if (ev.type === "message_stop") complete = true;
-    if (ev.type === "message_start") usage = { ...ev.message?.usage };
-    if (ev.usage) usage = { ...usage, ...ev.usage };
+    if (ev.type === "message_start" && ev.message?.usage) { usage = { ...ev.message.usage }; hasUsage = true; }
+    if (ev.usage) { usage = { ...usage, ...ev.usage }; hasUsage = true; }
     if (ev.delta?.stop_reason === "max_tokens") throw new Error("model response incomplete: max_tokens");
     if (ev.type === "content_block_start") {
       blocks[ev.index] = { ...ev.content_block, json: "" };
@@ -466,5 +550,5 @@ async function callAnthropic({ provider, model, apiKey, system, messages, tools,
   const toolCalls = blocks
     .filter((b) => b && b.type === "tool_use")
     .map((b) => ({ id: b.id, name: b.name, args: parseArgs(b.json || b.input) }));
-  return { text, toolCalls, usage };
+  return { text, toolCalls, usage: hasUsage ? normalizeUsage(usage) : {} };
 }

@@ -156,7 +156,7 @@ test("A06: requested / pending / denied are not execution or success", async () 
   assert.match(messages.find((m) => m.role === "tool").content, /denied/);
   assert.equal(events.filter((e) => e.type === "run.finished").length, 1);
 });
-test("approval callback failure denies; one-shot absence still explicitly auto-approves", async () => {
+test("a failing or missing approval callback denies state changes", async () => {
   for (const approve of [
     () => {
       throw new Error("failed");
@@ -180,7 +180,7 @@ test("approval callback failure denies; one-shot absence still explicitly auto-a
         { text: "done" },
       ]),
     });
-    assert.equal(executed, approve ? 0 : 1);
+    assert.equal(executed, 0);
   }
 });
 test("A07/A08: autonomous child inherits approval, has fresh history, parent gets final answer only", async (t) => {
@@ -305,6 +305,7 @@ test("A09: recoverable tool error does not terminate run", async () => {
 test("A10: max steps and provider error produce exactly one non-success outcome", async () => {
   for (const failure of [false, true]) {
     const { bus, context } = setup();
+    let step = 0;
     const args = {
       target,
       system: "",
@@ -313,7 +314,7 @@ test("A10: max steps and provider error produce exactly one non-success outcome"
       tools: [tool("read_file", false)],
       callModelImpl: async () => {
         if (failure) throw new Error("SECRET_ENDPOINT");
-        return { toolCalls: [call("read_file")] };
+        return { toolCalls: [call("read_file", { step: ++step })] };
       },
     };
     if (failure) await assert.rejects(runAgent(args));
@@ -464,7 +465,7 @@ test("shared stages, safe external-file summaries and isolated async observers",
 
 test("read-only schema excludes invoice creation and delegation regardless of adapter labels", async () => {
   let calls = 0;
-  await runAgent({ target, messages: [], tools: [tool("ln_invoice_create", false, () => calls++), tool("subagent", false, () => calls++)], readOnly: true,
+  await runAgent({ target, messages: [], tools: [{ ...tool("ln_invoice_create", false, () => calls++), effect: "node-state" }, tool("subagent", false, () => calls++)], readOnly: true,
     callModelImpl: fake([{ toolCalls: [call("ln_invoice_create")] }, { text: "denied" }]),
   });
   assert.equal(calls, 0);

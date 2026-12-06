@@ -5,10 +5,33 @@ import { esplora } from "./esplora.mjs";
 import { bitcoinRpc } from "./rpc.mjs";
 import { wallet } from "./wallet.mjs";
 import { Address } from '@scure/btc-signer';
+import { prepareBitcoin } from "../finance/bitcoin.mjs";
+import { proposalText } from "../finance/review.mjs";
 
 const btcOf = (sats) => (Number(sats) / 1e8).toFixed(8) + " BTC";
 
-export function bitcoinTools(config) {
+// bitcoin_rpc forwards only methods that read chain, mempool, network or
+// mining state, or decode data passed in. Wallet, key, send, broadcast and
+// node-control methods stay with the wallet tools and `bitcode finance`.
+export const READ_ONLY_RPC_METHODS = Object.freeze(new Set([
+  "getbestblockhash", "getblock", "getblockchaininfo", "getblockcount", "getblockfilter", "getblockhash",
+  "getblockheader", "getblockstats", "getchaintips", "getchaintxstats", "getdeploymentinfo", "getdifficulty",
+  "getmempoolancestors", "getmempooldescendants", "getmempoolentry", "getmempoolinfo", "getrawmempool",
+  "gettxout", "gettxoutproof", "gettxoutsetinfo", "gettxspendingprevout", "verifytxoutproof",
+  "getconnectioncount", "getnettotals", "getnetworkinfo", "getnodeaddresses", "getpeerinfo",
+  "getmininginfo", "getnetworkhashps", "estimatesmartfee",
+  "getrawtransaction", "decoderawtransaction", "decodescript", "decodepsbt", "analyzepsbt", "testmempoolaccept",
+  "getdescriptorinfo", "deriveaddresses", "validateaddress", "getindexinfo",
+  "getmemoryinfo", "getrpcinfo", "uptime", "getzmqnotifications", "help",
+]));
+
+export function assertReadOnlyRpc(method) {
+  if (typeof method !== "string" || !READ_ONLY_RPC_METHODS.has(method.toLowerCase()))
+    throw new Error(`bitcoin_rpc only allows read-only methods; "${method}" is not one of them. Use the wallet tools for wallet actions and \`bitcode finance\` for payments.`);
+  return method.toLowerCase();
+}
+
+export function bitcoinTools(config, { root = process.cwd() } = {}) {
   const ctx = resolveNetwork(config);
   const api = esplora(ctx.esploraUrl);
   const w = wallet(ctx);
@@ -91,6 +114,7 @@ export function bitcoinTools(config) {
     {
       name: "btc_broadcast",
       mutating: true,
+      effect: "value-moving",
       description: "Broadcast a raw signed transaction (hex) to the network. Returns the txid.",
       parameters: {
         type: "object",
@@ -101,9 +125,9 @@ export function bitcoinTools(config) {
     },
     {
       name: "bitcoin_rpc",
-      mutating: true,
+      mutating: false,
       description:
-        "Call the local Bitcoin Core node via JSON-RPC (full-node developer access), e.g. getblockchaininfo, getmempoolinfo, estimatesmartfee.",
+        "Call a read-only JSON-RPC method on the local Bitcoin Core node: chain, block, mempool, network, mining and fee queries, and decoding (e.g. getblockchaininfo, getmempoolinfo, estimatesmartfee, decodepsbt). Wallet, send and node-control methods are refused.",
       parameters: {
         type: "object",
         properties: {
@@ -113,7 +137,7 @@ export function bitcoinTools(config) {
         required: ["method"],
       },
       run: async ({ method, params = [] }) => {
-        const r = await bitcoinRpc(ctx, method, params);
+        const r = await bitcoinRpc(ctx, assertReadOnlyRpc(method), params);
         return typeof r === "string" ? r : JSON.stringify(r, null, 2).slice(0, 4000);
       },
     },
@@ -121,16 +145,11 @@ export function bitcoinTools(config) {
       name: "wallet_create",
       mutating: true,
       description:
-        "Create a new HD wallet (BIP84) for the active network, or restore one by passing a mnemonic.",
-      parameters: {
-        type: "object",
-        properties: { mnemonic: { type: "string" }, force: { type: "boolean" } },
-      },
-      run: ({ mnemonic, force }) => {
-        const r = mnemonic ? w.importMnemonic(mnemonic, { force }) : w.create({ force });
-        let s = `wallet ${mnemonic ? "restored" : "created"} for ${ctx.name}\nfile ${r.file}\naddress[0] ${r.address0}\ndescriptor ${r.descriptor}`;
-        if (r.mnemonic) s += `\nMNEMONIC (back this up — shown once): ${r.mnemonic}`;
-        return s;
+        "Create a new HD wallet (BIP84) for the active network. Refuses when a wallet already exists. The seed never passes through this tool: the user backs it up with `bitcode wallet seed` and restores one with `bitcode wallet import`.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      run: () => {
+        const r = w.create();
+        return `wallet created for ${ctx.name}\nfile ${r.file}\naddress[0] ${r.address0}\ndescriptor ${r.descriptor}\nTell the user to back up the seed now by running \`bitcode wallet seed\` in a terminal.`;
       },
     },
     {
@@ -171,31 +190,19 @@ export function bitcoinTools(config) {
       name: "wallet_send",
       mutating: true,
       description:
-        "Build, sign, and optionally broadcast a payment from the wallet. amount_sats in satoshis. fee_rate defaults to the 30-min estimate. Set broadcast=true to send; otherwise returns the signed raw hex.",
+        "Prepare an on-chain payment proposal from the wallet (test networks with a local Esplora only). It reserves the inputs and the budget under the spending policy but signs and sends nothing: a person reviews and pays it with `bitcode finance execute <id>`. amount_sats in satoshis; fee_rate defaults to the 30-min estimate.",
       parameters: {
         type: "object",
         properties: {
           to: { type: "string" },
           amount_sats: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
           fee_rate: { type: "number", exclusiveMinimum: 0 },
-          broadcast: { type: "boolean" },
         },
         required: ["to", "amount_sats"],
+        additionalProperties: false,
       },
-      run: async ({ to, amount_sats, fee_rate, broadcast = false }) => {
-        let rate = fee_rate;
-        if (rate == null) {
-          const f = await api.feesRecommended();
-          rate = f.halfHourFee || f.economyFee || 1;
-        }
-        const r = await w.send({ to, amountSats: amount_sats, feeRate: rate, broadcast });
-        let s =
-          `${r.broadcast ? "SENT" : "signed (not broadcast)"} on ${r.network}\n` +
-          `to ${r.to}\namount ${r.amountSats} sats · fee ${r.feeSats} sats (${r.feeRate} sat/vB) · vsize ${r.vsize}\n` +
-          `inputs ${r.inputs} · change ${r.changeSats} sats\ntxid ${r.txid}`;
-        s += r.broadcastTxid ? `\nbroadcast txid ${r.broadcastTxid}` : `\nraw hex: ${r.hex}`;
-        return s;
-      },
+      run: async ({ to, amount_sats, fee_rate }) =>
+        proposalText(await prepareBitcoin(config, { to, amountSats: amount_sats, feeRate: fee_rate, root })),
     },
   ];
 }

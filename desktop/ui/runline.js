@@ -8,7 +8,7 @@ export const workOf = id => { let w = S.work.get(id); if (!w) S.work.set(id, w =
 export const liveChars = () => [...S.live.values()].reduce((n, l) => n + l.text.length, 0);
 export function runSnapshot(run, at = Date.now()) {
   const w = workOf(run.runId), est = w.liveBase + Math.ceil(Math.max(0, liveChars() - w.liveOff) / 4);
-  return { elapsed: Math.max(0, (run.endedAt || at) - run.startedAt), inTokens: run.usage.inputTokens, outTokens: Math.max(run.usage.outputTokens, est), speed: w.speed, action: w.action, memory: w.memory };
+  return { elapsed: Math.max(0, (run.endedAt || at) - run.startedAt), inTokens: run.usage.inputTokens, outTokens: Math.max(run.usage.outputTokens, est), cacheReadTokens: run.usage.cacheReadTokens || 0, cacheWriteTokens: run.usage.cacheWriteTokens || 0, speed: w.speed, action: w.action, memory: w.memory };
 }
 // Who is working: the Sat that is active now (delegation included), else the one chosen for the session.
 export const workingSat = sessionId => SATS.find(x => !['idle', 'happy', 'concerned'].includes(S.sats[x].st) && sessionId === S.sessionId) || S.sessions.find(x => x.sessionId === sessionId)?.satId || null;

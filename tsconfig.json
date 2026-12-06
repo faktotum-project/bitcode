@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "target": "es2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": [
+      "es2023"
+    ],
+    "types": [
+      "node"
+    ],
+    "strict": false,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/agent.mjs",
+    "src/runtime.mjs",
+    "src/permissions.mjs",
+    "src/subagents.mjs",
+    "src/finance/*.mjs",
+    "src/finance/rails/*.mjs",
+    "src/tool-effects.mjs",
+    "src/secrets.mjs",
+    "src/child-env.mjs"
+  ]
+}

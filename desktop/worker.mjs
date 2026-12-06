@@ -9,7 +9,7 @@ import { runSubagent } from '../src/subagents.mjs';
 import { nodeToolSchemas } from '../src/node/tools.mjs';
 import { loadSkills, readSkillResource } from '../src/context.mjs';
 import { runSat } from '../src/sat-runtime.mjs';
-import { readFileTool, writeFileTool, editFileTool, listDirTool, grepTool, globTool, applyEdits } from '../src/tools.mjs';
+import { createFileTools, applyEdits } from '../src/file-tools.mjs';
 import { workspacePath, hash } from './core/primitives.mjs';
 import { DESKTOP_CAPABILITIES } from './core/prompt.mjs';
 
@@ -44,20 +44,20 @@ async function run(input) {
   // every path passes workspacePath (denied names, symlink escapes), search results never list denied
   // paths, and writes go through the controller's lease and approval with the exact new content.
   const DENIED = /(^|\/)(\.bitcode|\.aws|\.ssh|\.gnupg)(\/|:|$)/;
-  const confined = tool => ({ ...tool, run: async (args, ctx) => {
-    workspacePath(root, args.path || '.');
-    const out = await tool.run(args, ctx);
-    return ['grep', 'glob'].includes(tool.name) ? String(out).split('\n').filter(line => !DENIED.test(line)).join('\n') : out;
-  } });
+  const filterSearchOutput = out => String(out).split('\n').filter(line => !DENIED.test(line)).join('\n');
   const write = (relative, content) => { const f = workspacePath(root, relative, { write: true }); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, content); };
   const tools = [
-    ...[readFileTool(root), listDirTool(root), grepTool(root), globTool(root)].map(confined),
-    { ...writeFileTool(root), run: args => gate({ tool: 'write_file', args: { path: args.path, content: args.content ?? '' }, baseVersion: version(args.path) }, () => { write(args.path, args.content ?? ''); return `wrote ${args.path}`; }) },
-    { ...editFileTool(root), run: args => {
-      const original = read(args.path);
-      const next = applyEdits(original, args.edits || [{ old_string: args.old_string, new_string: args.new_string }], args.path);
-      return gate({ tool: 'edit_file', args: { path: args.path, content: next }, baseVersion: hash(original) }, () => { write(args.path, next); return `edited ${args.path}`; });
-    } },
+    ...createFileTools({
+      root,
+      resolvePath: (r, p, o) => workspacePath(r, p, o),
+      filterSearchOutput,
+      writeFile: args => gate({ tool: 'write_file', args: { path: args.path, content: args.content ?? '' }, baseVersion: version(args.path) }, () => { write(args.path, args.content ?? ''); return `wrote ${args.path}`; }),
+      editFile: args => {
+        const original = read(args.path);
+        const next = applyEdits(original, args.edits || [{ old_string: args.old_string, new_string: args.new_string }], args.path);
+        return gate({ tool: 'edit_file', args: { path: args.path, content: next }, baseVersion: hash(original) }, () => { write(args.path, next); return `edited ${args.path}`; });
+      },
+    }),
     { name: 'bash', description: 'Run a command in the isolated project; direct network is unavailable. Use network_fetch for an approved destination.', parameters: schema({ command: string }), run: args => gate({ tool: 'bash', args }, () => new Promise((resolve, reject) => {
       const proc = spawn('/bin/bash', ['--noprofile', '--norc', '-c', args.command], { cwd: root, env: { PATH: '/usr/bin:/bin', HOME: '/home/agent', LANG: 'C.UTF-8' }, detached: true });
       let output = ''; const stop = () => { try { process.kill(-proc.pid, 'SIGKILL'); } catch {} };
@@ -84,14 +84,17 @@ async function run(input) {
   }
   const context = { bus, runId: input.runId, sessionId: input.sessionId, agentId: input.agent || 'bitcode', cwd: root };
   const target = { spec: input.model, provider: { desktopAgent: input.agent || 'bitcode' }, model: input.model };
-  const hooks = { onCheckpoint: messages => send({ type: 'checkpoint', messages }), onUsage: usage => send({ type: 'usage', usage }) };
+  // Every state-changing tool above runs through gate() or rpc(), where the controller applies policy and asks the
+  // person; the agent loop's own approval step therefore defers to it.
+  const controllerApproves = () => true;
+  const hooks = { approve: controllerApproves, onCheckpoint: messages => send({ type: 'checkpoint', messages }), onUsage: usage => send({ type: 'usage', usage }) };
   const model = request => rpc('model.request', { agent: request.provider.desktopAgent, system: request.system, messages: request.messages, tools: request.tools });
   const system = input.profile === 'rgb'
     ? systemPrompt({ profile: 'rgb' }) + '\nDesktop mode: never attempt to approve actions yourself.' + (input.systemExtra ? `\n${input.systemExtra}` : '')
     : systemPrompt({ project: { root }, profile: 'code' }) + '\nDesktop mode: remain inside the project. All changes and commands are policy-controlled. Never attempt to approve actions yourself.' + '\nFor node installation use the bitcoin-fullnode skill and controlled node tools. Merkle coordinates the Sats.' + '\n\n' + DESKTOP_CAPABILITIES + (input.systemExtra ? `\n${input.systemExtra}` : '');
   if (input.profile !== 'rgb') tools.push({ name: 'subagent', serial: true, description: 'Delegate one task to node (research), script (coding), hash (security) or merkle (review).', parameters: schema({ agent: { enum: ['node', 'script', 'hash', 'merkle'] }, prompt: string }), run: args => runSubagent({ ...args, agents: input.agents,
     target: { spec: input.model, model: input.model, provider: { desktopAgent: args.agent } },
-    system, tools, parentContext: context, hooks: { onUsage: hooks.onUsage }, callModelImpl: model, signal, limits: input.limits,
+    system, tools, parentContext: context, approve: controllerApproves, hooks: { onUsage: hooks.onUsage }, callModelImpl: model, signal, limits: input.limits,
     state: sharedState }) });
   const sharedState = { totalToolCalls: 0 };
   try {

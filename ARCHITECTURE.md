@@ -1,279 +1,190 @@
-# bitcode architecture and financial-agent readiness
+# bitcode 1.0 architecture
 
 ## 1. Status and baseline
 
-This is the Phase 0 architecture audit for the proposed local economic agent. It documents the existing implementation, integration points, security gaps, dependency impact, and migration risks. **It does not implement or certify the proposed financial guarantees.** Stop after this document; Phase 1 is separate work.
+This document describes the implemented bitcode 1.0 architecture after Phases 0 through 6 of [docs/plans/buildphases-1.0.md](docs/plans/buildphases-1.0.md) and [docs/plans/main-update.md](docs/plans/main-update.md).
+
+> **Test networks and test funds only:** Financial execution in bitcode 1.0 is restricted to test networks (`signet`, `testnet`, `testnet4`, `regtest`, `simnet`) and test funds only. Mainnet execution remains blocked across the unified finance engine, rail adapters, and Desktop finance service, and this notice stays active until an independent external security review of the financial boundary is completed (see [docs/security-audit-1.0.md](docs/security-audit-1.0.md)).
 
 | Baseline | Value |
 | --- | --- |
-| Inspection date | 2026-09-22 |
-| Branch | `feat/local-model-discovery` |
-| Commit | `298a0bdf31cecdf076f53efc3c2c12f32732178f` |
-| Package | `bitcode` 0.2.0 |
-| Runtime | Node.js >= 22, ESM |
-| Worktree before this document | Clean |
-| New dependencies, runtime changes, transactions | None |
+| Release track | bitcode 1.0 (`release/1.0`, Phases 0 through 6 implemented) |
+| Shared package version | `0.4.0` in [package.json](package.json) and [desktop/package.json](desktop/package.json), read via [src/version.mjs](src/version.mjs) and checked by [scripts/version.mjs](scripts/version.mjs) before the final `1.0.0` release bump |
+| Runtime | Node.js `>=22.0.0`, ESM |
+| Static checks | `npm run lint` (`node --check` across workspace `.mjs` files), `npm run typecheck` (`tsc -p tsconfig.json`), 600-line source ceiling in `src/` and `desktop/core/` (`tests/lint.test.mjs`) |
+| Coverage gates | [scripts/coverage.mjs](scripts/coverage.mjs): `src/` >= 78% lines / 74% branches / 73% functions; `agent core and finance` >= 93% lines / 80% branches / 90% functions |
+| Direct CLI dependencies | 6 runtime packages in [package.json](package.json): `@modelcontextprotocol/client`, `@noble/hashes`, `@scure/bip32`, `@scure/bip39`, `@scure/btc-signer`, `ajv` |
+| Desktop runtime dependencies | [desktop/package.json](desktop/package.json): `@kaleidorg/wdk-wallet-rln`, `@tetherto/wdk`, `@tetherto/wdk-wallet`, `node-pty` (Electron 44.5.1, Linux `.deb`, `.rpm`, `AppImage`) |
 
-The assessment covers first-party runtime paths and relevant tests, configuration, command templates, and install scripts. It is not a complete cryptographic review of dependencies, an operational audit of a user's wallet/node, or a live QVAC/RGB/WDK interoperability test. Static implementation evidence takes precedence over aspirational comments and older roadmap documents.
-
-The target remains: local financial reasoning, self-custodial execution, deterministic policy, and explicit human approval. Extend the existing architecture rather than replacing its agent loop, provider adapters, registry, CLI, or working Bitcoin functionality.
-
-## 2. Current architecture
+## 2. Implemented system overview
 
 ```text
-bitcode.mjs
-  -> CLI: arguments, config, workspace, profile, permissions
-  -> provider selection + extensions + tool construction
-  -> interactive or one-shot session
-  -> runAgent
-       -> callModel(primary / configured fallbacks)
-       -> validate tool arguments
-       -> approval hook for mutations, when supplied
-       -> tool execution -> formatted result -> model conversation
-       -> checkpoint/session persistence
+CLI (bitcode.mjs -> src/cli.mjs -> src/commands/*.mjs)
+  |
+  +-- interactive TUI / REPL / one-shot / --finance / bitcode attach / bitcode finance
+  |
+  v
+Shared agent and tool core
+  |-- src/agent.mjs (effect gates, parallel read barriers, auto-compact, loop guard)
+  |-- src/providers.mjs + src/model-catalog.mjs (Anthropic caching, multimodal, capabilities)
+  |-- src/file-tools.mjs + src/mentions.mjs + src/project.mjs (confined workspace files)
+  |-- src/secrets.mjs + src/child-env.mjs + src/checkpoint.mjs (redaction, env isolation, /undo)
+  |
+  v
+Unified finance engine (src/finance/engine.mjs, store.mjs, review.mjs, agent.mjs)
+  |-- rails: bitcoin, lightning, cashu, rgb (src/finance/rails/*.mjs)
+  |-- agent tools prepare proposals only; execution requires interactive human confirmation
+  |
+  v
+Desktop (desktop/core/controller.mjs -> controller/*.mjs, finance.mjs, attach.mjs, updater.mjs)
+  |-- Electron main process owns secrets, approvals, policies, finance, and signed update checks
+  +-- Bubblewrap worker (desktop/worker.mjs) uses shared src/file-tools.mjs over JSON RPC
 ```
 
-| Subsystem | Source and existing behavior | Extension point |
-| --- | --- | --- |
-| Entry and CLI | [bitcode.mjs](bitcode.mjs), [cli.mjs](src/cli.mjs): startup, one-shot/interactive runs, slash commands, provider switching, approvals and shutdown | Financial session setup and trusted review UI |
-| Agent loop | [agent.mjs](src/agent.mjs): `runAgent`, budgets, cancellation, parallel reads, mutation barriers, provider fallback; no automatic retries of mutating tools | Enforce financial context through the existing loop |
-| Provider registry | [config.mjs](src/config.mjs): built-ins, custom providers, aliases and `<provider>/<model>` resolution | Register QVAC without another model-selection system |
-| Inference adapters | [providers.mjs](src/providers.mjs): Responses, OpenAI-compatible Chat Completions and Anthropic Messages; streaming and canonical tool calls | Adapt QVAC output to the same message/tool-call contract |
-| Local discovery | [local-models.mjs](src/local-models.mjs): Ollama/compatible model listing, health and startup selection | Reuse discovery and add runtime-specific lifecycle only where needed |
-| Tool registry | [tools.mjs](src/tools.mjs): schema-bearing `run` tools, plugin registry, profile composition and name deduplication | Add financial adapters through `buildTools`; reject unsafe collisions |
-| Validation and permissions | [runtime.mjs](src/runtime.mjs), [permissions.mjs](src/permissions.mjs): AJV validation, result truncation, mutation classification and permission modes | Mandatory financial authorization, safe result projection |
-| Configuration and state | [config.mjs](src/config.mjs), [paths.mjs](src/paths.mjs): JSON config and `BITCODE_HOME`, defaulting to `~/.bitcode` | Validated policy and separate durable financial state |
-| Commands and subagents | [commands.mjs](src/commands.mjs), [agents.mjs](src/agents.mjs), [tools.mjs](src/tools.mjs): Markdown command templates and personas; nested agents inherit execution context, hooks and budgets | Preserve restrictions across both tool and slash-command delegation |
-| Coding plans | [plans.mjs](src/plans.mjs), [cli.mjs](src/cli.mjs): `/plan` runs with read-only tool filtering and saves Markdown; `/build` runs that plan with normal gates | Keep coding plans separate from financial proposals |
-| Workspace and shell | [project.mjs](src/project.mjs), [processes.mjs](src/processes.mjs), [workspace-tools.mjs](src/workspace-tools.mjs): file path confinement, shell/process tools, Git, web fetch and skills | Capability and environment isolation for financial sessions |
-| Conversation lifecycle | [session.mjs](src/session.mjs), [context.mjs](src/context.mjs), [mentions.mjs](src/mentions.mjs): persistence, export, model-based compaction and file inclusion | Protect all financial context before inference, export and storage |
-| Extensions | [plugins.mjs](src/plugins.mjs), [hooks.mjs](src/hooks.mjs), [mcp.mjs](src/mcp.mjs): in-process JS plugins, observers and external MCP servers | Define trusted extensions and deny unapproved financial capabilities |
-| Presentation and diagnostics | [tui.mjs](src/tui.mjs), [settings.mjs](src/settings.mjs), [diagnostics.mjs](src/diagnostics.mjs) | Reuse terminal interaction and show measured runtime/safety status |
-| Filesystem undo | [checkpoint.mjs](src/checkpoint.mjs): snapshots workspace files and Git index for `/undo` | Exclude financial state from coding rollback; never imply payment reversal |
+### 2.1 Modular CLI, shared file tools, `@path` boundary, and TUI
 
-### Profiles, commands and state
+The CLI entry point [bitcode.mjs](bitcode.mjs) delegates argument parsing (`parseArgs`) and command dispatch (`main`) to [src/cli.mjs](src/cli.mjs) (184 lines), which routes subcommands and session modes to focused modules under `src/commands/`:
 
-The CLI resolves `code` or `bitcoin` from explicit configuration or project signals; the fallback is `code`. `buildTools` itself defaults to `bitcoin` when called without a profile, so library callers must pass their intended profile explicitly. Both profiles include generic coding/process tools and applicable registered extensions. A profile is not currently a financial isolation boundary.
+| Module | Responsibility |
+| --- | --- |
+| [src/commands/repl.mjs](src/commands/repl.mjs) | Interactive REPL and fullscreen TUI loop, session persistence, `@path` media expansion, per-turn `TurnCheckpoint` |
+| [src/commands/oneshot.mjs](src/commands/oneshot.mjs) | Single-prompt `-p` / `--print` execution; forces `requiresPaymentApproval(tool)` to `false` |
+| [src/commands/finance.mjs](src/commands/finance.mjs) | Human-only `bitcode wallet <seed\|import>`, `bitcode finance <status\|policy\|prepare\|execute\|reconcile\|recover\|unlock>`, and `--finance` one-shot assistant |
+| [src/commands/attach.mjs](src/commands/attach.mjs) | Client for `bitcode attach [list\|<session-id>]` over the Desktop Unix socket |
+| [src/commands/slash.mjs](src/commands/slash.mjs) | Interactive `/plan`, `/build`, `/compact`, `/undo`, `/models`, `/profile`, `/session`, `/config`, `/doctor` handlers |
+| [src/commands/doctor.mjs](src/commands/doctor.mjs) | Provider listing, local runtime discovery, hardware recommendations, extension loading (`loadExtensions`), and fallback resolution |
+| [src/commands/runtime.mjs](src/commands/runtime.mjs) | Signal handling (`withInterrupt`), live event bus hook binding, `toolDiff`, and secret-key config redaction |
+| [src/commands/help.mjs](src/commands/help.mjs) | `SLASH_COMMANDS`, slash menu builder, and CLI help text |
 
-Built-in namespaced commands such as `/btc:send` and `/ln:pay` are Markdown prompts. Their instructions are useful UX guidance, not enforcement. User/workspace command definitions can override bundled templates. Future policy/status/audit commands should display trusted application state; payment commands must use the same protected execution path as model-requested tools.
+Node management commands (`bitcode node ...`) dispatch from `src/cli.mjs` to [src/node/cli.mjs](src/node/cli.mjs).
 
-Model resolution prefers CLI, then `BITCODE_MODEL`, config, and a built-in fallback. Local discovery can select an installed model when no model/key has been configured. This is convenience behavior, not a mandatory local-only policy.
+File operations are consolidated in a single shared 6-tool registry in [src/file-tools.mjs](src/file-tools.mjs) (`createFileTools`: `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`), together with `applyEdits`, `fileHash`, `assertFresh`, and `assertFreshContent`. Both the CLI tool builder ([src/tools.mjs](src/tools.mjs), which adds `patch` and `bash`) and the sandboxed Desktop worker ([desktop/worker.mjs](desktop/worker.mjs)) consume `createFileTools`, passing their own `resolvePath`, `filterSearchOutput`, and write/lease hooks as parameters. Cross-runtime parity is verified by [tests/file-tools-parity.test.mjs](tests/file-tools-parity.test.mjs).
 
-Config and session writes use atomic replacement and owner-only modes. Plans and other subsystem state have their own persistence paths. The new audit directory must respect `bitcodeHome()` rather than hardcoding `~/.bitcode`.
+Inline `@path` references in [src/mentions.mjs](src/mentions.mjs) (`expandMentions` and `expandMentionsWithMedia`) share the path-confinement implementation in [src/project.mjs](src/project.mjs) (`projectRoot`, `resolveWorkspacePath`, `relativeProjectPath`). `resolveWorkspacePath` resolves every existing ancestor via `realpathSync`, blocking relative traversal (`../`) and symlink escapes outside the workspace root. `isDeniedMentionPath` blocks `.bitcode`, `.aws`, `.ssh`, `.gnupg`, `.env`, and `.env.*` (except `.env.example`, `.env.sample`, `.env.template`) on both raw and realpathed relative paths. Text mentions cap at 10 MiB per file, 20,000 characters per mention, and 80,000 characters total; image mentions (`IMAGE_MEDIA_TYPES`: `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) cap at 5 MiB per image (`DEFAULT_MAX_IMAGE_BYTES`) and 4 images per prompt (`DEFAULT_MAX_IMAGES`).
 
-## 3. Existing Bitcoin and adjacent infrastructure
+The fullscreen terminal UI under `src/tui/` is split into single-purpose modules: [src/tui/app.mjs](src/tui/app.mjs) (234 lines) coordinates [src/tui/render.mjs](src/tui/render.mjs), [src/tui/input-handler.mjs](src/tui/input-handler.mjs), [src/tui/overlays.mjs](src/tui/overlays.mjs), [src/tui/presenter.mjs](src/tui/presenter.mjs), [src/tui/clipboard.mjs](src/tui/clipboard.mjs) (including Wayland/X11/macOS image paste via `readClipboardImage`), and low-level screen/text helpers. Every `.mjs` module in `src/` and `desktop/core/` respects the 600-line maximum enforced by [tests/lint.test.mjs](tests/lint.test.mjs).
 
-| Component | Implemented capability | Important boundary |
-| --- | --- | --- |
-| Bitcoin wallet | [wallet.mjs](src/bitcoin/wallet.mjs): BIP39/BIP32, BIP84, descriptors, UTXO scanning, unsigned PSBT construction, local signing, optional broadcast and sweep | `createPsbt` and `signPsbt` are reusable; `send` currently combines preparation and signing |
-| Bitcoin network/data | [network.mjs](src/bitcoin/network.mjs), [esplora.mjs](src/bitcoin/esplora.mjs): mainnet, testnet, testnet4 and default signet; public Esplora defaults | This resolver does not currently support regtest; local reasoning does not make explorer queries private |
-| Bitcoin Core | [rpc.mjs](src/bitcoin/rpc.mjs), [tools.mjs](src/bitcoin/tools.mjs): arbitrary RPC method/params with configured or cookie authentication | A generic financial approval prompt does not validate RPC semantics |
-| Lightning | [lnd.mjs](src/lightning/lnd.mjs), [bolt11.mjs](src/lightning/bolt11.mjs), [tools.mjs](src/lightning/tools.mjs): invoice decoding, balances, channels, invoice creation and payment | LND holds signing authority; its configured endpoint need not run in the CLI process or on this machine |
-| Taproot Assets | [tapd.mjs](src/lightning/tapd.mjs): balance/assets/address/send client; balance/send exposed as tools | Separate tapd credentials; preserve support, but do not silently substitute it for RGB |
-| Liquid | [liquid/tools.mjs](src/liquid/tools.mjs): chain/asset queries | Read-only integration; no local Liquid spending wallet here |
-| Cashu | [cashu/tools.mjs](src/cashu/tools.mjs), [cashu/wallet.mjs](src/cashu/wallet.mjs): CDK subprocess wallet, mint/melt/send/receive, requests and proof inspection | Bearer tokens and mint trust require separate treatment; proof-list redaction does not sanitize every result |
-| CoinJoin | [coinjoin/tools.mjs](src/coinjoin/tools.mjs): risk-consent record and isolated temporary-wallet create/status/drain/destroy | JoinMarket round execution is not wired up; a consent string supplied by an LLM is not proof of human input |
-| Wavelength | [wavelength/tools.mjs](src/wavelength/tools.mjs): optional managed `waved` and `wavecli` MCP integration | Only schema-classified read-only methods are registered; daemon startup itself changes local state |
+### 2.2 Agent loop, tool effects, and execution safety
 
-The Bitcoin wallet stores its mnemonic in an owner-readable wallet JSON file, or reads `BITCODE_MNEMONIC`. Creation does not return the mnemonic. A human CLI seed-reveal command exists. However, the agent-facing `wallet_create` schema accepts a mnemonic for restoration, and read/prepare wallet operations derive from the secret in the same process. This is not a watch-only planner separated from a signer.
+`runAgent` in [src/agent.mjs](src/agent.mjs) enforces tool safety, concurrency ordering, context compaction, and loop detection:
 
-No QVAC, RGB, WDK, economic policy, financial proposal store or dedicated financial audit implementation was found in the inspected first-party runtime. Existing roadmap documents and protocol comments are not evidence of a working integration or currently available assets.
+- Tool effect classification ([src/tool-effects.mjs](src/tool-effects.mjs)): `toolEffect(tool)` classifies every tool into `read`, `local-write`, `node-state`, or `value-moving` (falling back from legacy `financial: true` to `value-moving` and `mutating: false` to `read`, otherwise `local-write`). `isMutating(tool)` in [src/runtime.mjs](src/runtime.mjs) returns `toolEffect(tool) !== "read"`. `VALUE_MOVING_TOOL_NAMES` (`btc_broadcast`, `taproot_asset_send`, `cashu_pay_request`, `cj_wallet_drain`) fail closed even when omitted from the active profile so coding sessions cannot probe wallet availability. Read-only runs (`--read-only`, `/plan`) filter `available` to `isReadOnlyTool(t) && t.name !== "subagent"`.
+- Fail-closed approval enforcement: when `isMutating(tool)` is true, `runAgent` rejects execution if `typeof hooks.approve !== "function"`. Interactive CLI runs (`src/commands/repl.mjs`) never let `--yolo` (`full-auto`) or session `"always"` allowances bypass `requiresPaymentApproval(tool)`. One-shot CLI runs (`src/commands/oneshot.mjs`) return `false` for `requiresPaymentApproval(tool)`. In Desktop runs (`desktop/worker.mjs`), `controllerApproves` defers to controller RPCs (`mutation.acquire`, `rgb.call`, `network.fetch`, `node.call`), where the main process applies policy and asks the user.
+- Parallel read execution with strict mutation barriers: within a turn, consecutive `read` calls batch into `reads` and run concurrently with `Promise.all(reads)` up to `limits.maxParallelTools` (default `4`), preserving original call order in `results`. Any `isMutating(tool)` or `tool.serial` call flushes pending reads before running sequentially, and subsequent reads wait until the mutation finishes. `runToolWithRetry` never retries mutating tools or tools with `retryable: false`.
+- Automatic context compaction: before each model request, `compactThreshold` checks `limits.autoCompact` (default `true`), explicit `limits.autoCompactAt`, or `Math.floor(contextWindow * compactRatio)` (default `0.8` using the model's `contextWindow`). When `Math.max(beforeTokens, lastInputTokens) > threshold` and `canCompactContext(messages, limits.keepTurns)` is true, `assertCompactionTargetAllowed` verifies `localOnly` is not violated (refusing cloud targets without fallback), `hooks.onCheckpoint?.(messages)` saves the full uncompacted transcript to disk, and `compactContext` ([src/context.mjs](src/context.mjs)) summarizes older history while `findCompactionCut` preserves `keepTurns` (default `2`) and keeps assistant `toolCalls` paired with their `tool` results.
+- Canonical loop guard: `toolCallSignature` normalizes each tool call with `stableValue` (recursive sorted-key JSON) and `detectToolLoop` compares against `limits.maxRepeatedToolCalls` (default `3`). It detects both consecutive identical calls and 2-tool alternating cycles (`A-B-A-B` across `2 * limit - 1` prior calls). When triggered, executed calls in the current turn are committed (`responses` `providerState` is dropped on partial truncation), `agent.loop_detected` is emitted on the event bus, `hooks.onLoopDetected` is called, and `runAgent` returns `[stopped: loop detected ...]` instead of exhausting `maxTotalToolCalls` (default `200`).
+- Secret redaction and child environment isolation: `runAgent` passes every tool output through `redactSecrets(formatResult(...))` ([src/secrets.mjs](src/secrets.mjs)) before hooks, model requests, and transcripts see it, scrubbing PEM keys, BIP32 extended private keys (`xprv` family), WIF keys, API credentials, URL passwords, Cashu bearer tokens (`cashuA`/`cashuB`), Cashu proof `secret` fields, and 12+ word BIP39 phrases. Shell tools (`bash`, `exec_command`) build child environments through `childEnv` and `shellEnvPolicy` ([src/child-env.mjs](src/child-env.mjs)), stripping provider `keyEnv` variables (even if listed in `shell.envPassthrough`) and credential-shaped names (`SECRET_NAME`). In `full-auto` mode, [src/processes.mjs](src/processes.mjs) wraps commands in Linux Bubblewrap (`bwrap --die-with-parent --unshare-net --ro-bind / / --bind root root --bind /tmp /tmp --tmpfs /home ...`); if `bwrap` cannot create namespaces, [src/cli.mjs](src/cli.mjs) downgrades `full-auto` to `auto-edit` with `sandbox: false`.
 
-## 4. Current security boundaries and gaps
+### 2.3 Providers, capabilities, media, `web_search`, and local evals
 
-The current safety model combines tool metadata, CLI prompts, scoped file helpers, optional shell sandboxing and instructions. It does not yet provide the complete financial boundary described in the mission.
+[src/providers.mjs](src/providers.mjs) adapts three wire protocols behind `callModel`: `"anthropic"` (Anthropic Messages API), `"responses"` (OpenAI Responses API with `store: false` and `reasoning.encrypted_content`), and `"openai"` (OpenAI-compatible Chat Completions for cloud providers, Ollama, LM Studio, and QVAC). Streaming uses `node:http` and `node:https` directly so slow cold-loading local models do not trip undici headers timeouts, supports `idleTimeoutMs` retries before the first streamed delta (`IDLE_RETRIES = 2`), and fails closed on truncated (`length`, `max_tokens`, `content_filter`) or uncompleted streams without executing tools.
 
-| Priority | Evidence | Required correction in later implementation |
-| --- | --- | --- |
-| Blocking | `runAgent` checks `hooks.approve` only when present | Deny financial execution when the trusted approval authority is missing; protect the executor/signer as well as the UI |
-| Blocking | CLI `requiresPaymentApproval` defeats `--yolo`, but one-shot `--allow-payments` authorizes financial tools wholesale | No blanket approval in Financial Safe Mode; reject unattended signing without a reviewed, transaction-bound approval |
-| Blocking | Shell children inherit environment; unsandboxed processes run with user access; plugins execute arbitrary JS in-process | Keep signing secrets outside the agent's accessible capabilities; an in-process module boundary is insufficient against arbitrary code |
-| Blocking | `bitcoin_rpc` passes arbitrary methods; `wallet_create` accepts mnemonic arguments | Restrict financial RPC capabilities; move seed import/reveal to a protected human-only path |
-| Blocking | Tool arguments, formatted results and exception text enter conversation/hooks/session state | Apply safe projections before observers, persistence and model requests; prevent secret ingress, not just known-key redaction |
-| Blocking | Provider fallback, model switching, session resume and compaction can reuse context | Establish local-only restrictions before the first financial prompt and retain them across every inference path |
-| High | `isLocalProvider` trusts `local: true`; extensions and web tools can communicate externally | Validate allowed inference endpoints/runtime and restrict egress; a provider label is not evidence of locality |
-| High | Approval precedes `wallet_send` preparation; displayed arguments can omit calculated fees | Prepare and verify a concrete proposal before human review and signing |
-| High | `ln_invoice_create` is marked `mutating: false` despite creating node state | Separate read-only, local preparation and value-moving actions; `/plan` must not gain unintended side effects |
-| High | Coding checkpoints can include application state if stored inside the workspace | Keep secrets and financial state outside generic snapshot/undo paths; rollback must not resurrect approval or spending allowance |
+Prompt caching and token accounting:
+- `callAnthropic` adds `cache_control: { type: "ephemeral" }` to the system prompt, the final tool definition, and up to two conversation breakpoints (the previous stable user/tool turn and the active tail, staying within 4 total breakpoints) unless `provider.promptCaching === false`.
+- `normalizeUsage` maps Anthropic `cache_read_input_tokens` / `cache_creation_input_tokens` and OpenAI Chat/Responses `cached_tokens` into `usage.cache_read_tokens` and `usage.cache_write_tokens`, surfaced through [src/work-meter.mjs](src/work-meter.mjs), CLI status, and Desktop run usage.
 
-The shell sandbox currently uses Bubblewrap for full-auto, with network isolation and a masked `/home`; if unavailable the CLI downgrades to auto-edit. It is not enabled for every execution path, does not provide a clean secret-free environment, and does not sandbox in-process plugins. File helpers enforce workspace boundaries, but `@path` inclusion uses a separate path-reading implementation. Inspect both, along with credentials stored inside the workspace.
+Multimodal image blocks and model capabilities:
+- `toAnthropicUserContent`, `toOpenAIUserContent`, and `toResponsesUserContent` serialize `{ type: "image", mediaType, dataBase64 }` user blocks into each API's native image structure.
+- [src/model-catalog.mjs](src/model-catalog.mjs) exports `MODEL_CAPABILITY_REGISTRY`, `modelCapabilities`, and `providerModels`, combining static family metadata, live provider endpoint metadata (`extractLiveCapabilities`), and local naming heuristics (`LOCAL_VISION_RE`, `LOCAL_REASONING_RE`) to supply `contextWindow`, `maxOutputTokens`, `tools`, `images`, `reasoning`, and `caching` to `/models`, `bitcode doctor`, image validation in `repl.mjs`/`oneshot.mjs`, and `agent.mjs` auto-compaction.
 
-Treat project instructions, invoices, asset metadata, external tool results and model output as untrusted data. None can authorize a payment, change policy, or assert that the human approved. Read-only access can still leak private financial data.
+Guarded `web_search` and local-model tooling:
+- `webSearchTool` in [src/workspace-tools.mjs](src/workspace-tools.mjs) declares `effect: "read"`, strips embedded URL credentials, bounds response bodies to 512 KiB, runs `redactSecrets` on URLs, titles, and snippets, and is disabled by default. [src/tools.mjs](src/tools.mjs) registers it only when explicitly requested (`webSearch: true` or `config.webSearch.enabled === true`) and strips any `web_search` tool whenever `finance`, `config.finance`, `localOnly`, or `config.localOnly` is true.
+- [src/local-models.mjs](src/local-models.mjs) distinguishes discovery (`isLocalProvider`, honoring `local: true`) from locality enforcement (`isLoopbackProvider`, verifying the hostname resolves to loopback `127.0.0.1`, `localhost`, `::1`, `[::1]`, `0.0.0.0`, or `127.x.y.z`).
+- [src/local-evals.mjs](src/local-evals.mjs) and [scripts/evals/local-models.mjs](scripts/evals/local-models.mjs) (`npm run eval:local`) evaluate Ollama, LM Studio, and QVAC loopback servers (plus an offline `--mock` mode) on four tasks (`tool_call_schema`, `argument_discipline`, `short_coding`, `finance_proposal`) under `localOnly: true`. `recommendLocalModel` matches `LOCAL_MODEL_PROFILES` and observed eval scores against detected RAM/VRAM for `bitcode doctor` ([src/diagnostics.mjs](src/diagnostics.mjs)) and `/models` ([src/cli-pickers.mjs](src/cli-pickers.mjs), [src/commands/doctor.mjs](src/commands/doctor.mjs)).
 
-Preserve existing coding behavior where compatible. In the protected financial session, disable legacy financial tools and extensions until their adapters satisfy the new guarantees. Do not advertise those guarantees for other sessions or already-exported history. Loading untrusted plugins before enabling the mode cannot be repaired by hiding their tools afterward.
-
-## 5. Proposed integration architecture — not implemented
+### 2.4 Unified finance engine and payment rails
 
 ```text
-Human <-> existing bitcode CLI/session
-              |
-              v
-       existing agent loop <-> QVAC local provider
-              |
-       financial tools in existing registry
-              |
-       validated intent + verified wallet data
-              |
-       policy precheck -> compatible route -> unsigned preparation
-              |
-       final deterministic policy check + durable proposal/reservation
-              |
-       trusted human review -> one-use approval
-              |
-       protected executor / signer -> rail execution -> reconciliation
-              |
-       durable operation state + local audit
+Agent proposal tool / CLI prepare / Desktop finance.*.prepare
+  |
+  v
+prepareProposal (src/finance/engine.mjs)
+  |-- adapter.context(config)         -> verify test network & node/mint/Esplora
+  |-- adapter.intent(input)           -> pure input validation before network IO
+  |-- adapter.prepare(ctx, intent)    -> query balances/fees/quote/precision; build draft
+  |-- proposalId(proposal)            -> SHA-256 over canonical sorted non-outcome fields
+  +-- locked store.update()           -> check policyVersion, TTL (<=15m), conflicts,
+                                         BigInt daily limit & minReserveSats; append audit.jsonl
+                                         (fsync) + atomic state.json; return publicProposal()
+  |
+  v
+Human review (bitcode finance execute <id>  OR  Desktop UI origin ui:\d+ with confirmedId)
+  |
+  v
+executeProposal (src/finance/engine.mjs)
+  |-- require typeof approve === "function", verify proposalId(p) === p.id, network, expiry
+  |-- approve(publicProposal(p))      -> TTY types full 64-hex ID / Desktop confirms card
+  |-- adapter.live(ctx, p)            -> re-verify live wallet/node/asset balance & identity
+  |-- locked store.update()           -> re-check policyVersion, expiry, checkPolicy;
+  |                                      set status="executing", append "approved" audit (fsync)
+  +-- adapter.execute(ctx, p, record) -> record() allows OUTCOME_FIELDS only and persists
+                                         in-flight reference (txid / sendStartedAt);
+                                         NotExecutedError -> "rejected"; ambiguous error -> "unknown"
 ```
 
-QVAC is a provider inside the existing agent architecture, not a second agent loop. WDK is a wallet backend, not a payment rail alongside Bitcoin and RGB. Lightning keeps its node-managed payment lifecycle rather than pretending every payment has a separately broadcastable PSBT.
+Proposal identity, locking, and redaction in [src/finance/store.mjs](src/finance/store.mjs) and [src/finance/engine.mjs](src/finance/engine.mjs):
+- `financeDir(root)` stores state in `<bitcodeHome()>/finance` and throws if `path.resolve` or `realpathSync` places it inside the project workspace. Directory permissions are `0o700`, and `state.json`, `audit.jsonl`, and `lock` use `0o600`.
+- `openFinanceStore` acquires an exclusive lock file (`openSync(lock, "wx", 0o600)`) containing the owner PID (`fsyncSync`), polling via `Atomics.wait` up to 10 seconds before failing with the lock path. `recoverFinanceLock` (`bitcode finance unlock`) removes a stale lock only if `process.kill(pid, 0)` throws `ESRCH` and the human confirms interactively with `"UNLOCK"`.
+- Every mutation appends events to `audit.jsonl` with `fsyncSync` before writing `state.json` via temporary file, `fsyncSync`, `chmodSync(0o600)`, `renameSync`, and directory `fsyncSync`.
+- `proposalId(proposal)` computes SHA-256 over canonical key-sorted JSON (`canonical`) of every field except `id`, `status`, and `OUTCOME_FIELDS` (`txid`, `sendStartedAt`, `feePaidSats`, `preimage`, `failureReason`, `token`, `tokenHash`). Both `store.read()` and `assertProposal()` recompute `proposalId(p)` and fail closed on tampering. During `execute` and `reconcile`, `outcomeFields()` rejects any patch touching approval-bound fields.
+- `PRIVATE_FIELDS` (`psbt`, `token`, `proofs`) are stripped from `publicProposal()` and from `state.json`/`audit.jsonl` updates (`withoutPrivate`).
+- `checkPolicy` performs `BigInt` arithmetic over `ACTIVE_STATES` (`prepared`, `executing`, `submitted`, `unknown`) and same-day settled payments so concurrent proposals cannot breach `dailyLimitSats` or `minReserveSats`.
+- [src/finance/review.mjs](src/finance/review.mjs) (`proposalFields` and `proposalText`) generates one canonical field summary for agent tool results, terminal `reviewCard` ([src/cli-brand.mjs](src/cli-brand.mjs)), plain terminal prompts, and Desktop review cards.
+- In `--finance` mode ([src/finance/agent.mjs](src/finance/agent.mjs), [src/commands/finance.mjs](src/commands/finance.mjs)), `assertFinanceModel` enforces a loopback HTTP `openai`-compatible model, disables fallbacks and `--resume`, and exposes only `finance_status` and `finance_prepare*`.
 
-| Proposed module | Responsibility and existing integration point |
-| --- | --- |
-| `src/economic/intent.mjs`, `router.mjs`, `proposal.mjs`, `audit.mjs` | Validate intent, resolve compatible routes, persist proposal/execution state and record sanitized events; expose capabilities through existing tools |
-| `src/policy/engine.mjs`, `rules.mjs`, `store.mjs` | Deterministic checks, versioned human-controlled rules, durable spending/reservation state; status/check tools are informative, never authorization tokens |
-| `src/qvac/provider.mjs`, `runtime.mjs`, `models.mjs` | Extend provider registry/discovery; supply canonical model responses and only the lifecycle operations not already covered |
-| `src/rgb/` client/wallet/assets/transfers/validation/index | Isolated backend adapter, registered tools and CLI entry points; no RGB-specific logic embedded in `agent.mjs` |
-| `src/wdk/` client/wallet/index | Optional wallet adapter after the primary flow works; preserve the current wallet as default |
-| Protected signing boundary | Reuse Bitcoin signing primitives behind enforced authorization; decide process/OS isolation before claiming shell or plugin resistance |
+| Rail / Component | Source | Implemented behavior and safety checks |
+| --- | --- | --- |
+| Bitcoin on-chain | [src/finance/rails/bitcoin.mjs](src/finance/rails/bitcoin.mjs), [src/bitcoin/tools.mjs](src/bitcoin/tools.mjs) | Test networks (`signet`, `testnet`, `testnet4`) with explicit loopback HTTP Esplora (`127.0.0.1` or `[::1]`). `wallet_send` prepares proposals only (`local-write`). Reserves input `outpoints` across active proposals; signs PSBT locally without broadcasting first (`record({ txid }, "signed")`); verifies broadcast `txid` and reconciles recipient output and fee (`<= proposal.feeSats`). `bitcoin_rpc` enforces `READ_ONLY_RPC_METHODS`; `wallet_create` takes no mnemonic; `bitcode wallet seed` / `import` stay TTY-only. |
+| Lightning | [src/finance/rails/lightning.mjs](src/finance/rails/lightning.mjs), [src/lightning/tools.mjs](src/lightning/tools.mjs) | Test networks verified via `lnd.getInfo()`. `ln_invoice_pay` prepares proposals only (`local-write`). Decodes whole-sat BOLT11 invoices (`amountMsat % 1000 === 0`), cross-checks `decodePayReq`, blocks self-payment, caps routing fees with `feeLimitSats`, prevents duplicate `paymentHash`, records `sendStartedAt` before `payInvoice`, rejects over-limit settled fees, and reconciles via `listPayments`. `ln_invoice_create` has `effect: "node-state"`. |
+| Cashu ecash | [src/finance/rails/cashu.mjs](src/finance/rails/cashu.mjs), [src/cashu/tools.mjs](src/cashu/tools.mjs) | Test networks (`testnet`, `regtest`, `signet`, `testnet4`, `simnet`) and unit `"sat"`; blocks `MAINNET_MINT_HOSTS`, mainnet BOLT11, and mint `/v1/info` reporting `mainnet`. Supports `send` (with optional `locktimeSeconds`; records `tokenHash` in state/audit while withholding raw `token` from `state.json`, `audit.jsonl`, and `publicProposal`) and `melt` (checks NUT-3/NUT-5, binds `meltQuote` `fee_reserve`, prevents duplicate `paymentHash`). `cashu_send` and `cashu_melt` prepare proposals only; `cashu_mint`, `cashu_mint_pending`, and `cashu_create_request` have `effect: "node-state"`; `cashu_list_proofs` and `redactSecrets` scrub proof secrets and `cashuA`/`cashuB` tokens. |
+| RGB via `kaleido-mcp` | [src/finance/rails/rgb.mjs](src/finance/rails/rgb.mjs), [src/rgb/format.mjs](src/rgb/format.mjs), [src/rgb/tools.mjs](src/rgb/tools.mjs) | Test networks (`testnet`, `testnet4`, `signet`, `regtest`) verified via `/networkinfo` (mapping `SignetCustom` to `signet` and rejecting `KALEIDO_NETWORK` contradictions). Enforces blinded `utxob` recipients (rejects `wvout` and `bc:` prefixes). `parseUnits` and `formatUnits` convert display amounts to exact `BigInt` base units from authoritative node `precision`, rejecting scientific notation, excess decimals, and safe-integer overflows; verifies lossless round-trip when `kaleido-mcp` takes display units, reserves `spendableBaseUnits` across active proposals, and verifies `amount_raw === baseUnits` on `execute` and `reconcile`. `send_asset` prepares proposals only; other mutating RGB MCP tools in `rgb` profile keep `financial: true`. |
+| Legacy / adjacent tools | [src/lightning/tapd.mjs](src/lightning/tapd.mjs), [src/cashu/tools.mjs](src/cashu/tools.mjs), [src/coinjoin/tools.mjs](src/coinjoin/tools.mjs), [src/liquid/tools.mjs](src/liquid/tools.mjs), [src/wavelength/tools.mjs](src/wavelength/tools.mjs) | `btc_broadcast`, `taproot_asset_send`, `cashu_pay_request`, and `cj_wallet_drain` remain direct `effect: "value-moving"` tools (outside `src/finance/engine.mjs`, always requiring human approval in interactive runs and denied in one-shot/`--finance`). `liquid_*` and Phase 1 Wavelength (`wl_*` filtered by `side_effect === false`) are read-only. |
 
-These are proposed internal interfaces and responsibilities, not shipped APIs or a requirement to create every file immediately. There are no public API changes in Phase 0. Keep existing provider/message contracts and tool schema validation. Extend metadata centrally instead of maintaining a growing list of payment names as the sole security mechanism.
+### 2.5 Desktop architecture
 
-The proposed `WalletProvider` surface (`getBalance`, `getAddress`, `prepareTransfer`, `signTransfer`, `broadcastTransfer`) is an adapter contract for compatible wallets. Capability detection and rail-specific execution remain necessary. Switching `walletProvider` must not silently import seeds, migrate state, change networks or share RGB-controlled UTXOs.
+[desktop/core/controller.mjs](desktop/core/controller.mjs) (170 lines) acts as the single authority over projects, sessions, runs, queues, leases, approvals, policies, and finance, delegating to modular areas under `desktop/core/controller/` (`constants.mjs`, `approvals.mjs`, `models.mjs`, `projects.mjs`, `runs.mjs`, `sessions.mjs`) alongside [desktop/core/finance.mjs](desktop/core/finance.mjs), [desktop/core/rgb.mjs](desktop/core/rgb.mjs), [desktop/core/attach.mjs](desktop/core/attach.mjs), [desktop/core/updater.mjs](desktop/core/updater.mjs), [desktop/core/lan.mjs](desktop/core/lan.mjs), and [desktop/core/sandbox.mjs](desktop/core/sandbox.mjs).
 
-### Financial invariants
+Worker isolation and shared tools:
+- [desktop/core/sandbox.mjs](desktop/core/sandbox.mjs) runs [desktop/worker.mjs](desktop/worker.mjs) inside Bubblewrap (`--unshare-all`, `--die-with-parent`, `--new-session`, `--clearenv`, read-only `/usr` and `/app`, writable `/workspace`, `BITCODE_HOME=/home/agent/.bitcode`, no host home or `/run`).
+- Provider credentials (`secrets`), LND/tapd macaroons, wallet files, and RGB connections stay in the Electron main process. The worker calls `createFileTools` from `src/file-tools.mjs` with `workspacePath` boundary checks, denied-path search filtering (`.bitcode`, `.aws`, `.ssh`, `.gnupg`), and `mutation.acquire` / `mutation.release` lease RPCs, and proxies model calls, network fetches, node actions, and RGB calls to the controller.
 
-- Identify assets by stable protocol identifiers, not a ticker such as `USD`. Keep asset identity, rail and chain environment distinct; `rgb` does not identify mainnet versus a test environment.
-- Use exact atomic amounts, with explicit decimals and string serialization where needed. Do deterministic budget arithmetic outside the model. Fiat valuation requires a declared source and freshness policy; absent that, do not invent conversion rates.
-- Resolve the recipient or validate an invoice before preparing a payment. Ambiguous names require human clarification. Route selection may recommend a supported rail but must not silently exchange assets or switch rails after failure.
-- Precheck policy before preparation and check the completed proposal again with current balances, fees and reserved spending. Define the daily time window, fee accounting and minimum reserve per asset/account.
-- Bind approval to a canonical proposal identity, wallet, recipient, amount, asset, chain, rail, fee policy, expiry and applicable policy version. The signer verifies the actual transaction/commitments; immutable JSON alone is insufficient.
-- On changed approval-bound fields, expiry or invalidated state, abort and require a new review. A fee estimate and an approved maximum are distinct, especially for Lightning.
-- Capture approval through trusted human interaction, not model text or tool arguments. Consume it once; concurrent processes and restart recovery must not permit replay or overspending.
-- Persist operation state before irreversible execution. Treat interrupted broadcasts/payments as unknown until reconciled by transaction/payment identifier. Never retry by creating another payment merely because a response was lost.
-- Require a durable audit event before signing/execution. If recording fails afterward, preserve the known/unknown transaction outcome and reconcile it; do not report that funds did not move.
-- Keep secrets, bearer material, signed broadcastable payloads and raw credentials out of model context and general logs. Use minimal structured audit fields, owner-only access and an explicit retention policy.
+Human-origin enforcement, attach socket, checkpoints, and updates:
+- Controller `invoke(method, params, origin)` enforces `HUMAN` (`/^(ui:\d+|tray)$/`) for `HUMAN_METHODS`, `node.execute`, `updater.verify`, and `finance.human`. Financial execution RPCs (`finance.bitcoin.execute`, `finance.lightning.execute`, `finance.cashu.execute`, `finance.rgb.execute`) additionally enforce `/^(ui:\d+)$/` and `proposalId === confirmedId` in [desktop/core/finance.mjs](desktop/core/finance.mjs). Backend environment proofs verify Bitcoin/Liquid genesis blocks (`GENESIS`), LND `getInfo`, Cashu mint allowlist plus verified test Lightning node, and RGB `/networkinfo`; production and unknown backends remain read-only.
+- [desktop/core/attach.mjs](desktop/core/attach.mjs) serves a Unix domain socket at `<home>/attach.sock` (`0o700` parent directory, `0o600` socket) for `bitcode attach`. It refuses non-socket paths (`INVALID_PATH`) and active sockets (`ATTACH_ACTIVE`), removes stale sockets cleanly, strips `digest` from `approval` stream events and `session.history`, allows only `ATTACH_METHODS` (`chat.submit` without slash commands, `session.list`, `session.open`) plus `ping` and session streaming, and rejects `FORBIDDEN_METHOD_RE` (`finance.*`, `rgb.*`, `approval.*`, `run.revert`, `policy.*`, `settings.*`, `mode.*`, and similar control methods) with `FORBIDDEN_ORIGIN`. LAN HTTPS mode ([desktop/core/lan.mjs](desktop/core/lan.mjs)) restricts `origin === 'remote'` to `chat.submit` without slash commands.
+- [desktop/core/controller/approvals.mjs](desktop/core/controller/approvals.mjs) checks `isExcludedCheckpointPath(rel, root, ctx.home)` ([src/checkpoint.mjs](src/checkpoint.mjs)) in `checkpointBefore`, `checkpointAfter`, `checkpointView`, and `run.revert`, preventing timeline snapshots or reverts from touching `.bitcode`, `.aws`, `.ssh`, `.gnupg`, `finance/{state.json*,audit.jsonl,lock}`, or `BITCODE_HOME` / Desktop `home`.
+- [desktop/core/updater.mjs](desktop/core/updater.mjs) implements `checkForUpdate` (`updater.check`) and `verifyReleaseArtifact` (`updater.verify`). It restricts manifest fetches to HTTPS URLs on `ALLOWED_GITHUB_HOSTS`, verifies cryptographic signatures over `SHA256SUMS` (Ed25519, Ed448, ECDSA, RSA via `node:crypto`), rejects unsafe filenames in `parseChecksums`, verifies artifact SHA-256 digests with `timingSafeEqual`, checks SemVer ordering (`compareSemver`), and always sets `autoInstall: false` and `requiresUserConfirmation: true`. Linux releases in [desktop/package.json](desktop/package.json) build `.deb`, `.rpm`, and `AppImage` (`x64` and `arm64`); macOS Desktop distribution is deferred post-1.0 because Bubblewrap is Linux-only and requires a dedicated macOS sandbox design.
 
-JSONL is suitable for audit events, but is not by itself an atomic proposal/approval/budget ledger. Session history is not that ledger either. Historical spending analytics must reconcile wallet activity, including payments made outside bitcode; an audit of agent actions alone is incomplete.
+## 3. Financial invariants
 
-## 6. Integration feasibility and dependency impact
+- Proposal-only model surface: agent tools on Bitcoin (`wallet_send`), Lightning (`ln_invoice_pay`), Cashu (`cashu_send`, `cashu_melt`), RGB (`send_asset`), and `--finance` (`finance_prepare*`) only write `prepared` proposals and never hold signing or broadcast calls.
+- Canonical proposal binding: `proposalId` hashes all non-outcome fields in deterministic sorted JSON; `store.read()`, `assertProposal()`, and `outcomeFields()` fail closed if any bound field changes or a rail returns non-outcome keys.
+- Exact integer arithmetic: Bitcoin/Lightning/Cashu amounts and reservations use safe integers and `BigInt` sums in satoshis; RGB amounts convert display values to `BigInt` base units via `parseUnits` against authoritative node precision with zero floating-point scaling.
+- Pre-preparation and pre-execution checks: policy limits (`maxPaymentSats`, `dailyLimitSats`, `maxFeeSats`, `minReserveSats`) and rail-specific conflicts (UTXOs, duplicate BOLT11/RGB invoices, spendable RGB balance) are checked under lock at prepare time and re-checked against live balances and `policyVersion` before transitioning to `executing`.
+- Single-use approval and crash safety: `executeProposal` transitions `prepared` to `executing` under an exclusive `0o600` cross-process lock after recording `"approved"` in `audit.jsonl` (`fsyncSync`); pre-execution failures (`NotExecutedError`) release to `rejected`, while post-start failures or crashes settle as `unknown` with budget reserved until `reconcileProposal` or `recoverProposal`.
+- Secret and token isolation: `PRIVATE_FIELDS` (`psbt`, `token`, `proofs`) stay out of `publicProposal`, `state.json`, and `audit.jsonl`; `redactSecrets` removes keys, recovery phrases, credentials, and Cashu bearer tokens/proof secrets before model requests, hooks, or saved transcripts.
+- Backend-proven test-network confinement: every rail verifies test-network status against the live node, mint, or Esplora backend before preparing or executing.
+- Rollback isolation: CLI `/undo` and Desktop `run.revert` exclude financial state, wallets, and secret directories via `isExcludedCheckpointPath`.
 
-### QVAC
+## 4. Security boundaries and known limits
 
-The official [QVAC overview](https://docs.qvac.tether.io/) documents a Node-compatible JS/TS SDK and an OpenAI-compatible HTTP server. The [HTTP server documentation](https://docs.qvac.tether.io/cli/http-server/) covers model listing, streaming, unloading and function tools, with model configuration requirements. These establish plausible reuse of bitcode's adapters, not tested interoperability in this repository.
+The 10 security rows below track the baseline audit against Phases 0 through 6. Each row records whether the risk is `Closed` or `Narrowed` and lists the exact remaining limits.
 
-Prefer evaluating the local compatible-server path first because it reuses the existing transport. Adopt direct SDK embedding only if lifecycle, deployment or required capabilities justify it. Either approach must keep tool execution in bitcode, pin tested versions, specify supported hardware/model/context limits, and test cancellation and multi-turn tool results. Keep model downloads separate from verified offline inference. Runtime memory/device/status fields must be measured or reported unavailable.
+| Priority | Baseline evidence | Required correction | Status |
+| --- | --- | --- | --- |
+| Blocking | `runAgent` checks `hooks.approve` only when present | Deny non-`read` execution when trusted approval authority is missing; protect executor as well as UI | Closed: `runAgent` denies every non-`read` tool when `typeof hooks.approve !== "function"`, and `VALUE_MOVING_TOOL_NAMES` fail closed even when omitted from the profile; Desktop worker defers explicitly to controller policy and human approval RPCs. |
+| Blocking | CLI `requiresPaymentApproval` defeats `--yolo`, but one-shot `--allow-payments` authorizes financial tools wholesale | Remove blanket payment authorization; require reviewed, transaction-bound approval | Closed: `--allow-payments` was removed (`src/cli.mjs` throws); one-shot mode returns `false` for `requiresPaymentApproval`; `--yolo` and session `"always"` allowances never cover payments; Bitcoin, Lightning, Cashu, and RGB sends execute only via `bitcode finance execute <id>` or Desktop `ui:\d+` confirmation. |
+| Blocking | Shell children inherit environment; unsandboxed processes run with user access; plugins execute arbitrary JS in-process | Keep signing secrets outside the agent's accessible capabilities and confine execution | Narrowed: `bash` and `exec_command` filter secrets and provider keys via `childEnv`; Desktop workers and CLI `full-auto` shell commands run inside Linux Bubblewrap (`--unshare-net` / `--unshare-all`, fresh `HOME`). Remaining limit: unsandboxed CLI modes (`suggest`, `auto-edit`, or `full-auto` downgraded when `bwrap` is unavailable) still run user-privileged processes, `~/.bitcode/plugins/*.mjs` execute arbitrary JS in-process, and macOS sandbox design is post-1.0. |
+| Blocking | `bitcoin_rpc` passes arbitrary methods; `wallet_create` accepts mnemonic arguments | Restrict financial RPC capabilities; move seed import/reveal to a human-only path | Closed: `bitcoin_rpc` enforces `READ_ONLY_RPC_METHODS` (`src/bitcoin/tools.mjs`); `wallet_create` accepts no arguments and never returns the seed; mnemonic reveal and import exist only in interactive `bitcode wallet seed` and `bitcode wallet import` (`src/commands/finance.mjs`). |
+| Blocking | Tool arguments, formatted results and exception text enter conversation/hooks/session state | Apply safe projections before observers, persistence and model requests; prevent secret ingress | Narrowed: `redactSecrets` (`src/secrets.mjs`) redacts PEM/WIF/extended keys, credentials, URL passwords, Cashu `cashuA`/`cashuB` tokens, Cashu proof secrets, and BIP39 phrases from all tool results; `openFinanceStore` strips `PRIVATE_FIELDS` (`psbt`, `token`, `proofs`) and excludes raw Cashu tokens from state/audit; Desktop `Redactor` scrubs API keys from logs/deltas/checkpoints. Remaining limit: model-written tool arguments and signed transaction hex returned directly (such as `cj_wallet_drain` with `broadcast: false`) still pass, and `wallet.mjs` reads the mnemonic in-process until a separate OS signer process is added post-1.0. |
+| Blocking | Provider fallback, model switching, session resume and compaction can reuse context | Establish local-only restrictions before financial prompts and retain them across every inference path | Narrowed: `--finance` disables fallback (`fallbacks: []`) and `--resume`, and enforces a loopback HTTP `openai` endpoint (`assertFinanceModel`); auto-compaction (`assertCompactionTargetAllowed`) and Desktop `localOnly` (`askModel`, `modelRequest`, `audio.transcribe`) refuse cloud endpoints. Remaining limit: non-`--finance` CLI sessions remain user-controlled across model switching and session resume. |
+| High | `isLocalProvider` trusts `local: true`; extensions and web tools can communicate externally | Validate allowed inference endpoints/runtime and restrict egress | Narrowed: Desktop `localOnly` uses `isLoopbackProvider`; `--finance` requires loopback HTTP; Bitcoin rail requires explicit loopback HTTP Esplora; RGB rail probes `/networkinfo`; `web_search` is opt-in and always stripped when `finance` or `localOnly` is active. Remaining limit: `isLocalProvider` (`local: true`) still drives model discovery, and `web_fetch` and external MCP servers can make network calls outside `localOnly` and Bubblewrap workers. |
+| High | Approval precedes `wallet_send` preparation; displayed arguments can omit calculated fees | Prepare and verify a concrete proposal before human review and signing | Narrowed (Closed for Bitcoin, Lightning, Cashu send/melt, and RGB): `wallet_send`, `ln_invoice_pay`, `cashu_send`, `cashu_melt`, and RGB `send_asset` prepare policy-checked, hash-bound proposals with calculated fees/base units and canonical review cards before execution. Remaining limit: Taproot Assets (`taproot_asset_send`) and legacy direct tools (`cashu_pay_request`, `cj_wallet_drain`, `btc_broadcast`) remain on the direct `value-moving` tool-approval path outside `src/finance/engine.mjs`. |
+| High | `ln_invoice_create` is marked `mutating: false` despite creating node state | Separate read-only, local preparation and value-moving actions | Closed: `src/tool-effects.mjs` classifies tools as `read`, `local-write`, `node-state`, or `value-moving`; `ln_invoice_create`, `cashu_mint`, `cashu_mint_pending`, and `cashu_create_request` declare `effect: "node-state"` and are excluded from `--read-only` and `/plan`. |
+| High | Coding checkpoints can include application state if stored inside the workspace | Keep secrets and financial state outside generic snapshot/undo paths | Closed: `isExcludedCheckpointPath` (`src/checkpoint.mjs`) excludes `.bitcode`, `.aws`, `.ssh`, `.gnupg`, `finance/{state.json*,audit.jsonl,lock}`, and `BITCODE_HOME` / Desktop `home` from CLI `TurnCheckpoint` (`/diff`, `/undo`) and Desktop timeline snapshots and `run.revert`. |
 
-There is a concrete discovery compatibility issue: QVAC documents port `11434`, while bitcode's `isOllama` also recognizes providers by that port. Choose a distinct endpoint or correct identification before claiming native QVAC discovery.
-
-### RGB
-
-Official [developer tooling](https://rgb.info/build/developer-tools/) provides candidate libraries and bindings. The [rgb-lib repository](https://github.com/RGB-Tools/rgb-lib) documents watch-only use with external signing, API instability before 1.0, and exclusive wallet/UTXO ownership requirements. **Do not reuse its wallet concurrently from bitcode's ordinary coin selection or WDK.** Start with segregated wallet state/funds unless a single coordinated UTXO owner is proven.
-
-Choose and pin a backend, binding/daemon interface and supported test network. Validate unsigned preparation, external signing, proof transport, recovery and receiver compatibility before finalizing the adapter. The [documented transfer flows](https://github.com/RGB-Tools/rgb-lib/blob/master/docs/transfer_flows.md) distinguish default receiver-ACK transfers from donation mode; the adapter must deliberately select and expose the actual lifecycle.
-
-Acceptance must include valid consignment delivery/verification, recipient state and sufficient Bitcoin confirmation evidence, not merely a broadcast response. Preserve client-side state and backup/recovery material; seed backup alone must not be assumed sufficient. Classify tools by actual backend effects: verification/import or status refresh must not be labeled read-only if it changes state or advances execution.
-
-### WDK
-
-The official [Bitcoin API](https://docs.wdk.tether.io/sdk/wallet-modules/wallet-btc/api-reference/) documents quote, sign-without-broadcast and send operations. Compatibility with a frozen unsigned bitcode proposal still needs a contract test; a quote followed by a separately rebuilt transaction is not automatically the reviewed transaction. Confirm network support and state ownership explicitly. A generic Bitcoin wallet module does not establish RGB support.
-
-### Dependency inventory
-
-The six direct npm dependencies in [package.json](package.json) are `@modelcontextprotocol/client`, `@noble/hashes`, `@scure/bip32`, `@scure/bip39`, `@scure/btc-signer` and `ajv`. The existing `postinstall` also builds CDK Rust binaries and downloads Wavelength binaries through the repository scripts. Minimal dependencies therefore means controlling native/runtime and transitive costs as well as npm counts.
-
-| Addition | Likely impact to measure before adoption |
-| --- | --- |
-| Policy/proposals/audit | Can begin with existing Node primitives; durable locking and crash consistency require an explicit design before choosing a database dependency |
-| QVAC | External local runtime or embedded SDK, model storage, native backends, RAM/VRAM and startup lifecycle |
-| RGB | Protocol library/bindings or daemon, wallet database, proof storage/transport and chain-indexing service |
-| WDK | Optional wallet package and transitive dependencies; provider/network configuration and signing compatibility |
-
-No package or model was installed for this audit. Record exact selected versions, licensing, platforms, size, network behavior and purpose before adding any dependency. In particular, no-telemetry claims must cover the selected runtime configuration and dependencies, not just first-party code.
-
-## 7. Corrected demo contract
-
-The original `$120` example cannot be policy-allowed under a `$50` per-transaction limit. For a successful demo, use an explicitly configured maximum of at least 120 asset units (for example 150), a daily allowance that covers the payment and applicable fee accounting, and a reserve of 500. Do not modify a policy silently to make the demo pass.
-
-Before the user says “Pay”, establish:
-
-1. A verified available balance of 800 units of the identified RGB asset; a user-stated balance is only a hypothetical input.
-2. A compatible recipient invoice/address, amount 120, and explicit test/production chain.
-3. BTC funds for anchor fees and any required output funding, shown separately from the asset balance.
-4. Prior daily spending and pending reservations; an unexpired prepared proposal.
-
-The asset balance after payment is 680 units before any asset-denominated charges. Show BTC costs separately. A test-issued token labeled as a dollar is not evidence of a redeemable dollar asset; identify the issuer/contract and label test assets honestly.
-
-“Pay” requests preparation/review, not approval. A separate human confirmation authorizes the specific proposal. Display prepared, approved, executing, submitted/pending, confirmed or unknown states from backend evidence. “No funds moved” is valid only when non-execution is known. Receiver validation and chain confirmation complete the RGB acceptance check.
-
-For the initial end-to-end demo, use one asset, one known recipient and one supported RGB route. General multi-rail recommendations, anomaly detection and WDK must not delay that flow.
-
-## 8. Migration risks and compatibility
-
-| Risk | Mitigation / acceptance condition |
-| --- | --- |
-| Financial controls accidentally disable ordinary coding automation | Keep coding permissions separate; test `--yolo` for coding and mandatory gates for protected payments |
-| Existing tools bypass the new executor | Inventory all signing, broadcast, credential, RPC, plugin and subprocess paths; disable unsupported capabilities in financial sessions |
-| Secrets remain reachable through environment or state files | Define the threat model and enforce process/OS access boundaries before enabling the guarantee |
-| Cloud provider sees finance before intent detection | Activate the protected session before inference; do not rely on a cloud model to classify private requests first |
-| Saved sessions leak on model/profile change | Persist the privacy restriction and refuse unsafe reuse; a new clean coding session must not inherit finance history |
-| Policy edits or `/undo` restore spending headroom | Protect policy updates, version them, and keep financial state outside coding rollback |
-| Wallet backend switch changes derivation/network/UTXOs | Explicit account mapping, isolated RGB ownership, no automatic seed/state migration |
-| Test infrastructure assumes unsupported regtest | Select a mutually supported isolated network or plan the required network support explicitly |
-| Local finance mode inherits unrelated legacy rails | Keep them available in their existing supported context, but exclude them from the new guarantee until adapted and tested |
-
-Signing authority can live in an owned LND node or another protected signer, rather than inside the CLI. Display the actual configured signing location; do not report “local” solely because the wallet is self-custodial.
-
-## 9. Hackathon boundary and delivery order
-
-The [official Agentic Dollars event page](https://rgbprotocol.org/agentic-dollars-hackathon/) lists October 17–18, 2026, requires RGB and QVAC, awards a bonus for WDK, and evaluates working execution and substantial work completed during event hours alongside marketability and UX. It does not, by itself, settle every question about permitted pre-existing code or preparatory mocks.
-
-The user's preparation boundary is stricter: before the build window, prepare architecture, research, security design, demo specification and only permitted interfaces/tests/mocks. Do not assume Phase 1 is exempt. Confirm detailed organizer rules before implementing event-specific work; tag/commit provenance is evidence, not an eligibility waiver.
-
-Recommended later order, preserving the original phase identities:
-
-1. **Phase 0 — this audit:** documentation only, then stop.
-2. **Phase 1 — safety foundation:** protected context, deterministic intent/policy, proposals, approval, execution state and audit over existing supported Bitcoin/Lightning paths; no new protocol required.
-3. **Phase 2 — QVAC:** verify local inference and the existing agent loop with a pinned model/runtime.
-4. **Phase 3 plus the minimum Phase 5 connection:** one real RGB transfer through intent, policy, review, execution and recipient verification.
-5. **Phase 6 — hardening:** restart recovery, failure visibility, offline reasoning and reproducibility of that minimal flow.
-6. **Phase 4 — optional WDK:** add only after the primary flow works; broaden Phase 5 routing/intelligence afterward as time permits.
-
-Document a concrete target user and payment problem for the demo, rather than presenting every existing rail as part of the new product. Preserve bitcode's existing capabilities without claiming they all satisfy the new self-custodial-dollar workflow.
-
-The intended `pre-agentic-dollars` tag and `hackathon/agentic-dollars` branch are not created in Phase 0. At the appropriate build boundary, capture the actual baseline commit and an inventory of pre-existing functionality; do not backdate provenance.
-
-## 10. Verification evidence and Phase 1 entry conditions
-
-During the preceding coherence review in this session, the following targeted command passed **55 tests, 0 failures, 0 skipped** against the baseline commit:
-
-```bash
-node --test --test-timeout=30000 --test-reporter=spec tests/agent.test.mjs tests/cli.test.mjs tests/tools.test.mjs tests/runtime.test.mjs tests/providers.test.mjs tests/local-models.test.mjs
-```
-
-The initial sandboxed run could not complete successfully; the authorized rerun supporting local HTTP test servers passed. Coverage includes tool ordering, cancellation, mutation retry prevention, provider streaming/fallback, local discovery, schema validation, default financial refusal, inherited subagent approval, and `/plan`/`/build`. No real payment or QVAC/RGB/WDK integration was exercised. This is not the full regression suite and does not demonstrate the proposed security properties. No new tests are introduced for this documentation-only change.
-
-Before Phase 1 implementation, resolve and record:
-
-- The permitted build window and scope of preparatory work.
-- The financial session entry point, trusted-extension policy and enforceable signer isolation on the target OS.
-- Exact asset/unit semantics, daily window, fee limits, reserve rules and treatment of external wallet activity.
-- A durable proposal/approval/reservation state design with atomic consumption and crash reconciliation.
-- A supported isolated test environment and approved adapter inventory; retain no unprotected execution escape paths.
-
-Phase 1 must then demonstrate the following before a new rail can execute:
-
-| Scenario | Required result |
-| --- | --- |
-| No approval hook/UI; one-shot; `--yolo`; `--allow-payments` | Protected financial execution denied without transaction-specific human approval |
-| Proposal, recipient, asset, network, wallet or fee policy changed; proposal expired | Existing approval invalidated; no signature before a new review |
-| Replayed approval, duplicate request, two concurrent sessions or process restart | At most one execution authorization; spending reservations remain consistent |
-| Timeout after submit or crash after signing | Outcome marked unknown/pending and reconciled; no fresh automatic payment |
-| Audit/state write fails before execution | No financial execution; explicit diagnostic |
-| Seed, private key, macaroon or bearer token supplied through tools/errors/files | No secret reaches model requests, hooks, transcripts, audit or general logs |
-| Primary inference fails; subagent/compaction runs; model/profile/session changes | Financial context never reaches a cloud provider |
-| Insufficient balance/reserve, exceeded budget, unsupported asset/rail or unavailable fees | Deterministic rejection; no silent asset conversion or rail fallback |
-| Coding `/plan`, `/build`, `/undo` and existing provider behavior | Compatibility retained; no ability to authorize or roll back a payment |
-
-Subsequent integration checks must additionally prove QVAC offline tool-call round trips, genuine RGB sender/receiver interoperability and recovery, exclusive UTXO ownership, and the optional WDK adapter's reviewed-transaction contract. Run the relevant regression suite after each implementation phase using isolated state and no real-value transfers.
-
-**Phase 0 completion:** only this document is added. All new APIs, modules, guarantees and integration choices above are proposals or explicit entry conditions, not implemented functionality.
+Post-1.0 security and platform items tracked outside the 1.0 release scope:
+- External security review gate: keep test-funds-only active and keep mainnet spending blocked until an external audit of the financial boundary is complete (legacy `bitcoin.allowMainnetSpend` in [src/bitcoin/network.mjs](src/bitcoin/network.mjs) also stays off by default and unused by the finance engine).
+- Separate OS signer process: isolate signing keys, BIP39 mnemonics, and node macaroons into a dedicated OS process separated from the agent and CLI runtime.
+- WDK wallet backend evaluation: `@tetherto/wdk` and `@kaleidorg/wdk-wallet-rln` currently power read-only RGB overview queries in [desktop/core/rgb.mjs](desktop/core/rgb.mjs); evaluating WDK as a transaction-signing wallet backend is deferred until post-1.0 contract verification against frozen proposals.
+- Taproot Assets and remaining legacy tools: migrate `taproot_asset_send`, `cashu_pay_request`, and `cj_wallet_drain` into the unified proposal engine.
+- macOS sandbox boundary: design a macOS isolation mechanism (such as Seatbelt or container isolation) before enabling Desktop runs outside Linux.

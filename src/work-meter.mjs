@@ -49,7 +49,7 @@ export function fmtBytes(b, lang = 'en') {
 // ---- the meter ----
 const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
 export function createWorkMeter({ now = Date.now } = {}) {
-  const m = { startedAt: now(), exactIn: 0, exactOut: 0, callChars: 0, callStart: null, callLast: 0, speed: null, action: null, memory: null };
+  const m = { startedAt: now(), exactIn: 0, exactOut: 0, cacheRead: 0, cacheWrite: 0, callChars: 0, callStart: null, callLast: 0, speed: null, action: null, memory: null };
   return {
     onDelta(piece) {
       const t = now(); if (m.callStart == null) m.callStart = t;
@@ -59,20 +59,33 @@ export function createWorkMeter({ now = Date.now } = {}) {
     },
     onUsage(u = {}) { // exact numbers replace the running estimate of that call
       const out = num(u.output_tokens ?? u.completion_tokens), inn = num(u.input_tokens ?? u.prompt_tokens);
+      const cacheRead = num(u.cache_read_tokens ?? u.cache_read_input_tokens ?? u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens);
+      const cacheWrite = num(u.cache_write_tokens ?? u.cache_creation_input_tokens);
       m.exactOut += out; m.exactIn += inn;
+      m.cacheRead += cacheRead; m.cacheWrite += cacheWrite;
       if (out && m.callStart != null && m.callLast > m.callStart) m.speed = Math.max(1, Math.round(out / ((m.callLast - m.callStart) / 1000)));
       m.callChars = 0; m.callStart = null; m.callLast = 0;
     },
     setAction(text) { m.action = text || null; },
     setMemory(mem) { m.memory = mem || null; },
-    snapshot() { return { elapsed: now() - m.startedAt, inTokens: m.exactIn, outTokens: m.exactOut + Math.ceil(m.callChars / 4), speed: m.speed, action: m.action, memory: m.memory }; }
+    snapshot() { return { elapsed: now() - m.startedAt, inTokens: m.exactIn, outTokens: m.exactOut + Math.ceil(m.callChars / 4), cacheReadTokens: m.cacheRead, cacheWriteTokens: m.cacheWrite, speed: m.speed, action: m.action, memory: m.memory }; }
   };
+}
+
+function cacheText(snap, lang = 'en') {
+  const read = num(snap.cacheReadTokens), write = num(snap.cacheWriteTokens);
+  if (!read && !write) return '';
+  const it = pick(lang) === 'it';
+  if (read && write) return it ? ` (cache: ${fmtCount(read, lang)} letti, ${fmtCount(write, lang)} scritti)` : ` (cache: ${fmtCount(read, lang)} read, ${fmtCount(write, lang)} write)`;
+  if (read) return it ? ` (${fmtCount(read, lang)} in cache)` : ` (${fmtCount(read, lang)} cached)`;
+  return it ? ` (${fmtCount(write, lang)} scritti in cache)` : ` (${fmtCount(write, lang)} cache write)`;
 }
 
 // Data available right now, in a stable order.
 export function datums(snap, lang = 'en') {
   const list = [fmtElapsed(snap.elapsed)];
-  if (snap.outTokens > 0) list.push(`${snap.inTokens > 0 ? `↑ ${fmtCount(snap.inTokens, lang)} ` : ''}↓ ${fmtCount(snap.outTokens, lang)} ${word('token', lang)}`);
+  const hasCache = num(snap.cacheReadTokens) > 0 || num(snap.cacheWriteTokens) > 0;
+  if (snap.outTokens > 0 || hasCache) list.push(`${snap.inTokens > 0 ? `↑ ${fmtCount(snap.inTokens, lang)} ` : ''}↓ ${fmtCount(snap.outTokens, lang)} ${word('token', lang)}${cacheText(snap, lang)}`);
   if (snap.speed) list.push(`${snap.speed} tok/s`);
   if (snap.memory?.bytes) list.push(memoryText(snap.memory, lang));
   return list;
