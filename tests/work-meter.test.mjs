@@ -46,3 +46,18 @@ test('local memory: Ollama reports exactly, other runtimes by process, cloud nev
   assert.equal(await readLocalMemory({ providerName: 'anthropic', baseURL: 'https://api.anthropic.com', model: 'x', fetchImpl }), null);
   const probe = createMemoryProbe({ baseURL: 'https://api.anthropic.com' }); assert.equal(probe.get(), null); probe.stop();
 });
+
+test('meter tracks cached read and write tokens and formats them in datums and closing line', () => {
+  const m = createWorkMeter({ now: () => 5000 });
+  m.onUsage({ input_tokens: 200, output_tokens: 100, cache_read_tokens: 3400, cache_write_tokens: 1200 });
+  m.onUsage({ prompt_tokens: 50, completion_tokens: 25, prompt_tokens_details: { cached_tokens: 600 } });
+  const snap = m.snapshot();
+  assert.equal(snap.inTokens, 250);
+  assert.equal(snap.outTokens, 125);
+  assert.equal(snap.cacheReadTokens, 4000);
+  assert.equal(snap.cacheWriteTokens, 1200);
+  assert.deepEqual(datums(snap, 'en'), ['0s', '↑ 250 ↓ 125 tokens (cache: 4.0k read, 1.2k write)']);
+  assert.equal(closingText({ outcome: 'ok', snap: { elapsed: 8000, inTokens: 300, outTokens: 150, cacheReadTokens: 2500 }, lang: 'en' }), 'Done · 8s · ↑ 300 ↓ 150 tokens (2.5k cached)');
+  assert.equal(closingText({ outcome: 'ok', snap: { elapsed: 8000, inTokens: 300, outTokens: 150, cacheReadTokens: 2500 }, lang: 'it' }), 'Fatto · 8s · ↑ 300 ↓ 150 token (2,5k in cache)');
+  assert.equal(closingText({ outcome: 'ok', snap: { elapsed: 8000, inTokens: 300, outTokens: 150, cacheWriteTokens: 1800 }, lang: 'en' }), 'Done · 8s · ↑ 300 ↓ 150 tokens (1.8k cache write)');
+});

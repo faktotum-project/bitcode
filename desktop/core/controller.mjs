@@ -231,6 +231,7 @@ export function createController({ home, appDir, agents = [], emit = () => {}, s
     }
     const u = res.usage || {};
     r.usage.inputTokens += Number(u.input_tokens) || 0; r.usage.outputTokens += Number(u.output_tokens) || 0;
+    r.usage.cacheReadTokens += Number(u.cache_read_tokens) || 0; r.usage.cacheWriteTokens += Number(u.cache_write_tokens) || 0;
     emit('run', publicRun(r));
     return { text: res.text, toolCalls: res.toolCalls || [], usage: res.usage, providerState: res.providerState };
   }
@@ -368,7 +369,7 @@ export function createController({ home, appDir, agents = [], emit = () => {}, s
     const config = Object.freeze({ mode: s.mode, profile, model: model.spec, locality: model.locality, satModels: Object.freeze(satModels), localOnly: settings.localOnly, policyVersion: pol.version,
       limits: Object.freeze({ maxSteps: 60, maxTotalToolCalls: 200 }) });
     const r = { runId: randomUUID(), sessionId, projectId: p.projectId, root: p.root, agentId: agent || 'bitcode', prompt, config, rgbEnv: rgbSession?.env, state: 'queued', startedAt: now(),
-      usage: { inputTokens: 0, outputTokens: 0, costMicros: null }, aborter: new AbortController(), egress: new Set(), kind, readOnly };
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costMicros: null }, aborter: new AbortController(), egress: new Set(), kind, readOnly };
     runs.set(r.runId, r);
     s.messages = [...(s.messages || []), { role: 'user', content: prompt }]; s.updatedAt = now(); persistSession(s);
     sessionEvent(sessionId, 'messages', { messages: transcript(s.messages) });

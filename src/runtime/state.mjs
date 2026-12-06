@@ -20,6 +20,8 @@ export function reduceEvent(state, event) {
       model: data.model,
       inputTokens: 0,
       outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
     };
     const parent = state.runs[event.parentRunId];
     if (parent) {
@@ -35,6 +37,8 @@ export function reduceEvent(state, event) {
       // Providers report the whole prompt each call: input is the latest context size, output accumulates.
       run.inputTokens = data.inputTokens ?? run.inputTokens;
       run.outputTokens += data.outputTokens || 0;
+      run.cacheReadTokens += data.cacheReadTokens || 0;
+      run.cacheWriteTokens += data.cacheWriteTokens || 0;
     }
     const toolId = event.toolCallId;
     if (type === "tool.requested") {
