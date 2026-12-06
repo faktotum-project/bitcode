@@ -8,12 +8,22 @@
 // left alone, same as how a plain "@" in prose shouldn't break anything.
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { projectRoot, relativeProjectPath, resolveWorkspacePath } from "./project.mjs";
 
 const MAX_MENTION_CHARS = 20_000;
 const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_TEXT_CHARS = 80_000;
 export const DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const DEFAULT_MAX_IMAGES = 4;
+
+const DENIED_DIRS = new Set([".bitcode", ".aws", ".ssh", ".gnupg"]);
+
+function isDeniedMentionPath(relPath) {
+  const parts = String(relPath || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts.some((seg) => DENIED_DIRS.has(seg) || seg === ".env")) return true;
+  const base = parts[parts.length - 1];
+  return Boolean(base?.startsWith(".env.") && !/^\.env\.(example|sample|template)$/i.test(base));
+}
 
 export const IMAGE_MEDIA_TYPES = Object.freeze({
   ".png": "image/png",
@@ -53,13 +63,22 @@ function expand(text, cwd = process.cwd(), { includeImages = false, maxImageByte
   const seen = new Set();
   let blocks = "";
   const images = [];
+  let root = null;
 
   for (const m of input.matchAll(MENTION_RE)) {
     const rel = m[1].replace(/[.,;:!?)]+$/, "");
     if (!rel || seen.has(rel)) continue;
     seen.add(rel);
 
-    const abs = path.resolve(cwd, rel);
+    if (isDeniedMentionPath(rel)) continue;
+    let abs;
+    try {
+      if (!root) root = projectRoot(cwd);
+      abs = resolveWorkspacePath(root, rel);
+      if (isDeniedMentionPath(relativeProjectPath(root, abs))) continue;
+    } catch {
+      continue;
+    }
     let stat;
     try {
       stat = statSync(abs);
