@@ -9,6 +9,7 @@ const TYPES = new Set([
   "model.finished",
   "model.usage",
   "context.compacted",
+  "agent.loop_detected",
   "tool.requested",
   "approval.requested",
   "approval.resolved",
@@ -120,6 +121,10 @@ export function createEventBus({ bufferSize = 500 } = {}) {
       for (const key of ["beforeTokens", "afterTokens", "beforeCount", "afterCount"])
         if (type === "context.compacted" && Number.isFinite(input[key]))
           data[key] = Math.max(0, Math.round(input[key]));
+      if (type === "agent.loop_detected") {
+        if (typeof input.pattern === "string") data.pattern = safeText(input.pattern, 80);
+        if (Number.isFinite(input.repeats)) data.repeats = Math.max(0, Math.round(input.repeats));
+      }
       if (Number.isFinite(input.durationMs))
         data.durationMs = Math.max(0, Math.round(input.durationMs));
       const event = {

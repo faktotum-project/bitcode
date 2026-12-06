@@ -91,12 +91,13 @@ export const DEFAULT_LIMITS = {
   maxSteps: MAX_STEPS, maxToolCallsPerTurn: 16, maxTotalToolCalls: 200,
   maxParallelTools: 4, maxResultChars: 50_000,
   toolRetryAttempts: 0, toolRetryDelay: 500,
+  maxRepeatedToolCalls: 3,
   autoCompact: true, compactRatio: 0.8,
 };
 
 export function agentLimits(config = {}) {
   const a = config.agent || {};
-  const intKeys = ["maxSteps", "maxToolCallsPerTurn", "maxTotalToolCalls", "maxParallelTools", "maxResultChars", "toolRetryAttempts", "toolRetryDelay"];
+  const intKeys = ["maxSteps", "maxToolCallsPerTurn", "maxTotalToolCalls", "maxParallelTools", "maxResultChars", "toolRetryAttempts", "toolRetryDelay", "maxRepeatedToolCalls"];
   const out = Object.fromEntries(intKeys.map(key => {
     const fallback = DEFAULT_LIMITS[key];
     const value = a[key] ?? (key === "toolRetryAttempts" ? a.maxRetries : undefined);
@@ -123,6 +124,7 @@ export function agentLimits(config = {}) {
  * @property {(text: string) => void} [onAssistantEnd]
  * @property {(messages: any[]) => unknown} [onCheckpoint]
  * @property {(info: { beforeTokens: number, afterTokens: number, beforeCount: number, afterCount: number }) => unknown} [onCompact]
+ * @property {(info: { tool: string, pattern: string, repeats: number }) => unknown} [onLoopDetected]
  * @property {() => unknown} [onTurnEnd]
  * @property {(usage: any) => void} [onUsage]
  * @property {(toolCall: any) => void} [onToolStart]
@@ -160,6 +162,50 @@ function assertCompactionTargetAllowed(target, limits) {
   }
 }
 
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(v => (v === undefined ? null : stableValue(v)));
+  if (value && typeof value === "object") {
+    if (typeof value.toJSON === "function") return stableValue(value.toJSON());
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) out[key] = stableValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function toolCallSignature(tc) {
+  return JSON.stringify([tc.name, stableValue(tc.args ?? {})]);
+}
+
+function detectToolLoop(history, tc, sig, maxRepeated) {
+  const limit = Number.isSafeInteger(maxRepeated) && maxRepeated >= 0 ? maxRepeated : DEFAULT_LIMITS.maxRepeatedToolCalls;
+  if (limit === 0) return null;
+  let sameCount = 1;
+  for (let i = history.length - 1; i >= 0 && history[i].sig === sig; i--) sameCount++;
+  if (sameCount >= limit) return { tool: tc.name, pattern: "repeat", repeats: sameCount };
+  if (limit >= 2 && history.length >= 2 * limit - 1) {
+    const prev = history[history.length - 1];
+    if (prev.sig !== sig) {
+      const start = history.length - (2 * limit - 1);
+      let isCycle = true;
+      for (let offset = 0; offset < 2 * limit - 1; offset++) {
+        if (history[start + offset].sig !== (offset % 2 === 0 ? prev.sig : sig)) { isCycle = false; break; }
+      }
+      if (isCycle) return { tool: tc.name, pattern: "alternating", repeats: limit, cycle: `${prev.name} <-> ${tc.name}` };
+    }
+  }
+  return null;
+}
+
+function loopNotice(loop) {
+  if (loop.pattern === "alternating") {
+    return `[stopped: loop detected — alternating tool cycle (${loop.cycle}) repeated ${loop.repeats} times without progress (stopped before "${loop.tool}"). Inspect previous tool results, clarify instructions, or switch models (/models) to break the loop.]`;
+  }
+  return `[stopped: loop detected — tool "${loop.tool}" repeated ${loop.repeats} times in a row with identical arguments. Inspect the previous tool result, clarify instructions, or switch models (/models) to break the loop.]`;
+}
+
 /**
  * @param {{ target: any, messages: any[], system?: string, tools: any[], hooks?: AgentHooks, limits?: Partial<AgentLimits>,
  *   fallbacks?: any[], signal?: AbortSignal, state?: { totalToolCalls: number }, readOnly?: boolean, context?: any, callModelImpl?: Function }} options
@@ -185,6 +231,8 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
       return text;
     };
     let lastInputTokens = 0;
+    /** @type {{ sig: string, name: string }[]} */
+    const recentCalls = [];
     for (let step = 0; step < limits.maxSteps; step++) {
       throwIfAborted(signal);
       const threshold = compactThreshold(limits, target);
@@ -210,7 +258,8 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
       observe(context, "model.finished");
       const { text, toolCalls = [], usage, providerState } = response;
       if (toolCalls.some(tc => !tc.id || !tc.name) || new Set(toolCalls.map(tc => tc.id)).size !== toolCalls.length) throw new Error("model returned missing or duplicate tool call IDs");
-      messages.push({ role: "assistant", content: text || "", toolCalls: response.incomplete ? [] : toolCalls, ...(response.incomplete ? { incomplete: response.incomplete } : {}), ...(providerState ? { providerState } : {}), ...(usage ? { usage } : {}) });
+      const assistantMessage = { role: "assistant", content: text || "", toolCalls: response.incomplete ? [] : toolCalls, ...(response.incomplete ? { incomplete: response.incomplete } : {}), ...(providerState ? { providerState } : {}), ...(usage ? { usage } : {}) };
+      messages.push(assistantMessage);
       hooks.onAssistantEnd?.(text);
       if (usage) {
         lastInputTokens = usageContextTokens(usage, target);
@@ -277,13 +326,33 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
       // execution time, after preceding mutations and their results are known.
       let reads = [];
       const flush = async () => { await Promise.all(reads); reads = []; };
+      let loop = null;
+      let executedCount = 0;
       for (let i = 0; i < toolCalls.length; i++) {
         const tc = toolCalls[i];
+        const sig = toolCallSignature(tc);
+        loop = detectToolLoop(recentCalls, tc, sig, limits.maxRepeatedToolCalls);
+        if (loop) break;
+        recentCalls.push({ sig, name: tc.name });
+        executedCount++;
         const tool = available.find(t => t.name === tc.name);
         if (isMutating(tool) || tool?.serial) { await flush(); await execute(tc, i); }
         else { reads.push(execute(tc, i)); if (reads.length >= limits.maxParallelTools) await flush(); }
       }
       await flush();
+      if (loop) {
+        assistantMessage.toolCalls = toolCalls.slice(0, executedCount);
+        if (assistantMessage.providerState?.api === "responses") delete assistantMessage.providerState;
+        for (let i = 0; i < executedCount; i++) {
+          messages.push({ role: "tool", toolCallId: toolCalls[i].id, name: toolCalls[i].name, content: results[i] });
+        }
+        throwIfAborted(signal);
+        const loopEvent = { tool: loop.tool, pattern: loop.pattern, repeats: loop.repeats };
+        observe(context, "agent.loop_detected", loopEvent);
+        await hooks.onLoopDetected?.(loopEvent);
+        outcome = "error";
+        return await finish(loopNotice(loop));
+      }
       toolCalls.forEach((tc, i) => messages.push({ role: "tool", toolCallId: tc.id, name: tc.name, content: results[i] }));
       await hooks.onCheckpoint?.(messages);
       throwIfAborted(signal);

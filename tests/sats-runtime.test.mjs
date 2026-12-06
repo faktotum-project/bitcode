@@ -305,6 +305,7 @@ test("A09: recoverable tool error does not terminate run", async () => {
 test("A10: max steps and provider error produce exactly one non-success outcome", async () => {
   for (const failure of [false, true]) {
     const { bus, context } = setup();
+    let step = 0;
     const args = {
       target,
       system: "",
@@ -313,7 +314,7 @@ test("A10: max steps and provider error produce exactly one non-success outcome"
       tools: [tool("read_file", false)],
       callModelImpl: async () => {
         if (failure) throw new Error("SECRET_ENDPOINT");
-        return { toolCalls: [call("read_file")] };
+        return { toolCalls: [call("read_file", { step: ++step })] };
       },
     };
     if (failure) await assert.rejects(runAgent(args));

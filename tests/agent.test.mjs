@@ -306,7 +306,7 @@ test("auto-compaction handles contextWindow ratio, usage-driven single-turn loop
       step++;
       if (step <= 3) {
         return {
-          toolCalls: [{ id: `c${step}`, name: "read", args: {} }],
+          toolCalls: [{ id: `c${step}`, name: "read", args: { step } }],
           usage: { input_tokens: 40, output_tokens: 10, cache_read_tokens: step === 3 ? 350 : 50, cache_write_tokens: 20 },
         };
       }
@@ -442,4 +442,176 @@ test("concurrent reads overlap up to maxParallelTools, preserve call order, and 
     barrierMsgs.filter((m) => m.role === "tool").map((m) => m.name),
     barrierTools.map((tl) => tl.name),
   );
+});
+
+test("loop guard stops identical repeated tool calls at threshold, checkpoints cleanly, and notifies hook and bus", async () => {
+  const defaults = agentLimits({});
+  assert.equal(defaults.maxRepeatedToolCalls, 3);
+  assert.equal(agentLimits({ agent: { maxRepeatedToolCalls: 0 } }).maxRepeatedToolCalls, 0);
+  assert.equal(agentLimits({ agent: { maxRepeatedToolCalls: -1 } }).maxRepeatedToolCalls, 3);
+  assert.equal(agentLimits({ agent: { maxRepeatedToolCalls: 5 } }).maxRepeatedToolCalls, 5);
+
+  const bus = createEventBus();
+  const context = createRunContext({ bus });
+  let executions = 0;
+  let checkpoints = 0;
+  const hookEvents = [];
+  const messages = [{ role: "user", content: "loop check" }];
+  let step = 0;
+
+  const out = await runAgent({
+    target: target(),
+    messages,
+    context,
+    tools: [{ name: "read_file", effect: "read", parameters: {}, run: () => (++executions, "same output") }],
+    hooks: {
+      onCheckpoint: () => { checkpoints++; },
+      onLoopDetected: (info) => { hookEvents.push(info); },
+    },
+    callModelImpl: async () => ({
+      toolCalls: [{ id: `tc_${++step}`, name: "read_file", args: { path: "src/agent.mjs", secret: "HIDDEN" } }],
+      providerState: { api: "responses", baseURL: "http://127.0.0.1:1/v1", model: "m", output: [{ type: "function_call" }] },
+    }),
+  });
+
+  assert.equal(step, 3);
+  assert.equal(executions, 2);
+  assert.match(out, /^\[stopped: loop detected/);
+  assert.match(out, /read_file/);
+  assert.match(out, /switch models|clarify instructions|inspect the previous tool result/i);
+  assert.doesNotMatch(out, /HIDDEN/);
+  assert.equal(messages.at(-1).content, out);
+  assert.equal(checkpoints, 3);
+  // No assistant message in messages has dangling toolCalls without paired tool results.
+  const dangling = messages.filter((m) => m.role === "assistant" && m.toolCalls?.length).flatMap((m) => m.toolCalls.map((tc) => tc.id));
+  const toolResultIds = messages.filter((m) => m.role === "tool").map((m) => m.toolCallId);
+  assert.deepEqual(dangling, toolResultIds);
+  assert.equal(messages.some((m) => m.providerState?.api === "responses" && m.toolCalls?.length === 0), false);
+
+  assert.deepEqual(hookEvents, [{ tool: "read_file", pattern: "repeat", repeats: 3 }]);
+  const busEvents = bus.replay(0);
+  const loopEvent = busEvents.find((e) => e.type === "agent.loop_detected");
+  assert.deepEqual(loopEvent.data, { tool: "read_file", pattern: "repeat", repeats: 3 });
+  assert.equal(JSON.stringify(bus.snapshot()).includes("HIDDEN"), false);
+  const finished = busEvents.find((e) => e.type === "run.finished");
+  assert.equal(finished.data.outcome, "error");
+});
+
+test("loop guard canonicalizes object keys across repeated calls and stops mid-turn repeats", async () => {
+  let runs = 0;
+  const argVariants = [
+    { a: 1, b: 2, nested: { z: 9, a: 1 }, list: [{ y: 2, x: 1 }, undefined], opt: undefined, when: new Date(0) },
+    { b: 2, nested: { a: 1, z: 9 }, list: [{ x: 1, y: 2 }, undefined], a: 1, when: new Date(0) },
+    { nested: { z: 9, a: 1 }, a: 1, b: 2, when: new Date(0), list: [{ y: 2, x: 1 }, null] },
+  ];
+  let idx = 0;
+  const messages = [{ role: "user", content: "canonical" }];
+  const out = await runAgent({
+    target: target(),
+    messages,
+    tools: [{ name: "query_data", effect: "read", parameters: {}, run: () => (++runs, "ok") }],
+    callModelImpl: async () => ({
+      toolCalls: [{ id: `k_${idx}`, name: "query_data", args: argVariants[idx++] }],
+    }),
+  });
+  assert.equal(runs, 2);
+  assert.match(out, /^\[stopped: loop detected/);
+
+  // Same-turn triple identical calls stop before executing the 3rd and keep the 2 executed results paired.
+  let batchRuns = 0;
+  const batchMsgs = [{ role: "user", content: "batch" }];
+  const batchOut = await runAgent({
+    target: target(),
+    messages: batchMsgs,
+    tools: [{ name: "read_file", effect: "read", parameters: {}, run: () => `r${++batchRuns}` }],
+    callModelImpl: async () => ({
+      toolCalls: [
+        { id: "b1", name: "read_file", args: { path: "same.mjs" } },
+        { id: "b2", name: "read_file", args: { path: "same.mjs" } },
+        { id: "b3", name: "read_file", args: { path: "same.mjs" } },
+      ],
+    }),
+  });
+  assert.equal(batchRuns, 2);
+  assert.match(batchOut, /^\[stopped: loop detected/);
+  assert.deepEqual(batchMsgs[1].toolCalls.map((tc) => tc.id), ["b1", "b2"]);
+  assert.deepEqual(batchMsgs.filter((m) => m.role === "tool").map((m) => m.toolCallId), ["b1", "b2"]);
+});
+
+test("loop guard detects alternating 2-tool cycles and ignores legitimate varying-arg calls or disabled limit", async () => {
+  // Alternating cycle: A -> B -> A -> B -> A -> B stops before executing the 6th call (3rd B).
+  const bus = createEventBus();
+  const context = createRunContext({ bus });
+  const executed = [];
+  let turn = 0;
+  const sequence = ["tool_a", "tool_b", "tool_a", "tool_b", "tool_a", "tool_b", "tool_a"];
+  const cycleMsgs = [{ role: "user", content: "cycle" }];
+  const cycleOut = await runAgent({
+    target: target(),
+    messages: cycleMsgs,
+    context,
+    tools: [
+      { name: "tool_a", effect: "read", parameters: {}, run: () => (executed.push("tool_a"), "a") },
+      { name: "tool_b", effect: "read", parameters: {}, run: () => (executed.push("tool_b"), "b") },
+    ],
+    callModelImpl: async () => ({
+      toolCalls: [{ id: `c_${turn}`, name: sequence[turn++], args: { fixed: true } }],
+    }),
+  });
+  assert.deepEqual(executed, ["tool_a", "tool_b", "tool_a", "tool_b", "tool_a"]);
+  assert.match(cycleOut, /^\[stopped: loop detected/);
+  assert.match(cycleOut, /tool_a <-> tool_b/);
+  const cycleEvent = bus.replay(0).find((e) => e.type === "agent.loop_detected");
+  assert.deepEqual(cycleEvent.data, { tool: "tool_b", pattern: "alternating", repeats: 3 });
+
+  // Same tool called 6 times with DIFFERENT paths must NOT trigger loop detection.
+  const paths = ["a.mjs", "b.mjs", "c.mjs", "d.mjs", "e.mjs", "f.mjs"];
+  const readPaths = [];
+  let pathStep = 0;
+  const okOut = await runAgent({
+    target: target(),
+    messages: [{ role: "user", content: "read files" }],
+    tools: [{ name: "read_file", effect: "read", parameters: {}, run: ({ path }) => (readPaths.push(path), `content:${path}`) }],
+    callModelImpl: async () => (pathStep < paths.length
+      ? { toolCalls: [{ id: `p_${pathStep}`, name: "read_file", args: { path: paths[pathStep++] } }] }
+      : { text: "read all 6 files" }),
+  });
+  assert.equal(okOut, "read all 6 files");
+  assert.deepEqual(readPaths, paths);
+
+  // maxRepeatedToolCalls: 0 disables loop detection completely.
+  let disabledRuns = 0;
+  let disabledStep = 0;
+  const disabledOut = await runAgent({
+    target: target(),
+    messages: [{ role: "user", content: "repeat allowed" }],
+    limits: agentLimits({ agent: { maxRepeatedToolCalls: 0 } }),
+    tools: [{ name: "read_file", effect: "read", parameters: {}, run: () => (++disabledRuns, "ok") }],
+    callModelImpl: async () => (++disabledStep <= 5
+      ? { toolCalls: [{ id: `d_${disabledStep}`, name: "read_file", args: { path: "same.mjs" } }] }
+      : { text: "completed 5 repeats" }),
+  });
+  assert.equal(disabledRuns, 5);
+  assert.equal(disabledOut, "completed 5 repeats");
+
+  // Broken cycle (A, B, A, C, A, B) is NOT a repeating 2-step loop.
+  const brokenSeq = ["tool_a", "tool_b", "tool_a", "tool_c", "tool_a", "tool_b"];
+  let brokenIdx = 0;
+  const brokenOut = await runAgent({
+    target: target(),
+    messages: [{ role: "user", content: "broken cycle" }],
+    tools: ["tool_a", "tool_b", "tool_c"].map((name) => ({ name, effect: "read", parameters: {}, run: () => "ok" })),
+    callModelImpl: async () => (brokenIdx < brokenSeq.length
+      ? { toolCalls: [{ id: `x_${brokenIdx}`, name: brokenSeq[brokenIdx++], args: {} }] }
+      : { text: "broken cycle ok" }),
+  });
+  assert.equal(brokenOut, "broken cycle ok");
+
+  // Event bus registers agent.loop_detected and strips unapproved fields like secret/args.
+  const sanitizeBus = createEventBus();
+  const sanitizeCtx = createRunContext({ bus: sanitizeBus });
+  sanitizeBus.emit(sanitizeCtx, "agent.loop_detected", { tool: "read_file", pattern: "repeat", repeats: 3, args: { secret: "LEAK" }, secret: "LEAK" });
+  const recorded = sanitizeBus.replay(0).find((e) => e.type === "agent.loop_detected");
+  assert.deepEqual(recorded.data, { tool: "read_file", pattern: "repeat", repeats: 3 });
+  assert.equal(JSON.stringify(sanitizeBus.snapshot()).includes("LEAK"), false);
 });
