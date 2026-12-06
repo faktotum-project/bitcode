@@ -32,6 +32,12 @@ export function proposalFields(p) {
       ["Payment hash", p.paymentHash], ...(p.description ? [["Description", p.description]] : [])]
     : rail === "cashu"
       ? cashuFields(p)
+    : rail === "rgb"
+      ? [["Node", p.wallet],
+        ["Asset", p.ticker ? `${p.ticker} (${p.assetId})` : p.assetId],
+        ["Amount", `${p.displayAmount}${p.ticker ? ` ${p.ticker}` : ""} (${p.baseUnits} base units)`],
+        ["Recipient", p.to],
+        ["Transport endpoints", Array.isArray(p.transportEndpoints) && p.transportEndpoints.length ? p.transportEndpoints.join(", ") : "(node default)"]]
       : [["Wallet", p.wallet], ["Recipient", p.to], ["Amount", `${p.amountSats} sats`], ["Fee", `${p.feeSats} sats (${p.feeRate} sat/vB)`]];
   return [["Rail", `${rail} · ${p.network}`], ...fields, ["Policy version", String(p.policyVersion)], ["Expires", p.expiresAt], ["Proposal ID", p.id]];
 }

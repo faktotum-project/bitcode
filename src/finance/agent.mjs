@@ -1,6 +1,7 @@
 // @ts-check
 import { financeStatus, prepareProposal } from "./engine.mjs";
 import { createRails } from "./rails/index.mjs";
+import { rgbServer } from "../rgb/tools.mjs";
 
 export function assertFinanceModel(target) {
   if (target.provider?.api !== "openai") throw new Error("finance mode requires a local OpenAI-compatible model endpoint");
@@ -58,5 +59,15 @@ export function financeAgentTools(config, root = process.cwd(), rails = createRa
       run: ({ invoice, max_fee_sats }) => prepareProposal(rails.cashu, config, { action: "melt", invoice, maxFeeSats: max_fee_sats }, { root }),
     },
   );
+  if (config.mcp?.[rgbServer(config)]) tools.push({
+    name: "finance_prepare_rgb", mutating: true,
+    description: "Prepare an RGB asset transfer proposal on a verified test node with exact base-unit conversion. Returns a proposal ID for separate human review; cannot send.",
+    parameters: { type: "object", properties: {
+      asset_id: { type: "string", minLength: 1 },
+      invoice: { type: "string", minLength: 1 },
+      amount: { type: ["string", "number"] },
+    }, required: ["asset_id", "invoice", "amount"], additionalProperties: false },
+    run: ({ asset_id, invoice, amount }) => prepareProposal(rails.rgb, config, { assetId: asset_id, invoice, amount }, { root }),
+  });
   return tools;
 }

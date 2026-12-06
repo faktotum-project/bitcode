@@ -153,19 +153,22 @@ export function proposalId(proposal) {
 }
 
 export const railOf = proposal => proposal.rail || "bitcoin";
-export const reservedSats = proposal => BigInt(proposal.amountSats) + BigInt(proposal.feeLimitSats ?? proposal.feeSats);
+export const reservedSats = proposal => BigInt(proposal.amountSats ?? 0) + BigInt(proposal.feeLimitSats ?? proposal.feeSats ?? 0);
 
 export function checkPolicy(policy, proposal, state, now = new Date()) {
   validatePolicy(policy);
-  if (proposal.amountSats > policy.maxPaymentSats) throw new Error("payment exceeds per-payment limit");
-  if ((proposal.feeLimitSats ?? proposal.feeSats) > policy.maxFeeSats) throw new Error("fee exceeds maximum");
-  const day = now.toISOString().slice(0, 10);
-  const spent = state.proposals.filter(p => !RELEASED_STATES.has(p.status) && (p.createdAt?.startsWith(day) || ACTIVE_STATES.has(p.status)))
-    .reduce((sum, p) => sum + reservedSats(p), 0n);
-  if (spent + reservedSats(proposal) > BigInt(policy.dailyLimitSats)) throw new Error("daily limit or existing reservations exceeded");
-  const reserved = state.proposals.filter(p => ACTIVE_STATES.has(p.status) && railOf(p) === railOf(proposal))
-    .reduce((sum, p) => sum + reservedSats(p), 0n);
-  if (BigInt(proposal.balanceSats) - reserved - reservedSats(proposal) < BigInt(policy.minReserveSats)) throw new Error("minimum reserve would be breached");
+  if ((proposal.amountSats ?? 0) > policy.maxPaymentSats) throw new Error("payment exceeds per-payment limit");
+  if ((proposal.feeLimitSats ?? proposal.feeSats ?? 0) > policy.maxFeeSats) throw new Error("fee exceeds maximum");
+  const satsNeeded = reservedSats(proposal);
+  if (satsNeeded > 0n) {
+    const day = now.toISOString().slice(0, 10);
+    const spent = state.proposals.filter(p => !RELEASED_STATES.has(p.status) && (p.createdAt?.startsWith(day) || ACTIVE_STATES.has(p.status)))
+      .reduce((sum, p) => sum + reservedSats(p), 0n);
+    if (spent + satsNeeded > BigInt(policy.dailyLimitSats)) throw new Error("daily limit or existing reservations exceeded");
+    const reserved = state.proposals.filter(p => ACTIVE_STATES.has(p.status) && railOf(p) === railOf(proposal))
+      .reduce((sum, p) => sum + reservedSats(p), 0n);
+    if (BigInt(proposal.balanceSats) - reserved - satsNeeded < BigInt(policy.minReserveSats)) throw new Error("minimum reserve would be breached");
+  }
 }
 
 export function assertProposal(state, id, expected = "prepared") {

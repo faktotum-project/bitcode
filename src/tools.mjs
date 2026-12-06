@@ -494,7 +494,7 @@ export function buildTools(config = {}, { modelRef, agents = [], system = "", li
   // built-in wallet, the shell or the file system by mistake. Every state change
   // on the node (issuing, invoicing, spending) takes the payment gate, so
   // one-shot automation cannot approve it implicitly.
-  if (profile === "rgb") return rgbTools(registeredTools(), config);
+  if (profile === "rgb") return rgbTools(registeredTools(), config, { root });
   const base = [
     ...genericTools(root, { workspaceRoot: root, sandbox, envPolicy: shellEnvPolicy(config) }),
     ...processToolsFor({ workspaceRoot: root, sandbox, envPolicy: shellEnvPolicy(config) }),

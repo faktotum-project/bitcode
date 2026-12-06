@@ -2,9 +2,10 @@
 // (environment proof, balances, proposals); disabled buttons are only a
 // reflection — the finance service enforces test-only, human-confirmed spends.
 import { testSendNote } from '../../src/sat-states.mjs';
+import { proposalFields } from '../../src/finance/review.mjs';
 export function createFinanceView({ h, fill, api, toast, guard, t, icon, rerender, openFixTerminal }) {
   const PROTOS = [['bitcoin', 'Bitcoin'], ['rgb', 'RGB'], ['lightning', 'Lightning'], ['cashu', 'Cashu'], ['liquid', 'Liquid'], ['taproot', 'Taproot Assets']];
-  const V = { tab: 'bitcoin', data: {}, conns: null, loading: {}, panel: null, proposal: null, cashuToken: null, showEvidence: false, sendForm: { to: '', amountSats: '', feeRate: '' }, payForm: { invoice: '', maxFeeSats: '' }, cashuForm: { action: 'send', amountSats: '', locktimeSeconds: '', invoice: '', maxFeeSats: '' }, editPolicy: false };
+  const V = { tab: 'bitcoin', data: {}, conns: null, loading: {}, panel: null, proposal: null, cashuToken: null, showEvidence: false, sendForm: { to: '', amountSats: '', feeRate: '' }, payForm: { invoice: '', maxFeeSats: '' }, cashuForm: { action: 'send', amountSats: '', locktimeSeconds: '', invoice: '', maxFeeSats: '' }, rgbForm: { assetId: '', invoice: '', amount: '' }, editPolicy: false };
   const sats = n => (n == null ? '—' : Number(n).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'it-IT'));
   const btc = n => (n == null ? '—' : (Number(n) / 1e8).toFixed(8));
   const short = s => s ? `${s.slice(0, 10)}…${s.slice(-6)}` : '';
@@ -179,7 +180,42 @@ export function createFinanceView({ h, fill, api, toast, guard, t, icon, rerende
           h('td', { class: 'num', title: x.txid || '', style: x.txid ? 'cursor:copy' : '', onClick: () => x.txid && copy(x.txid) }, x.txid ? short(x.txid) : '—'),
           h('td', { class: 'num' }, new Date(x.updatedAt).toLocaleString()))))
         : h('p', { class: 'pad status' }, t('fin_noTxs')));
-    return [top, assets, transfers, rgbNodesCard(d.nodes), h('p', { class: 'status' }, t('fin_rgbHowTo'))];
+    return [top, assets, rgbSendPanel(d), rgbProposals(d), transfers, rgbNodesCard(d.nodes), h('p', { class: 'status' }, t('fin_rgbHowTo'))];
+  }
+  function rgbSendPanel(d) {
+    if (!d.canSpend) return h('div', { class: 'card warnc' }, h('h3', {}, t('fin_rgbSend')), h('p', {}, t('fin_cannotSend')), h('ul', { class: 'blockers' }, (d.spendBlockers || []).map(b => h('li', {}, blockerText(b)))));
+    if (V.proposal?.rail === 'rgb') {
+      const p = V.proposal;
+      return h('div', { class: 'card review' }, h('h3', {}, '✋ ', t('fin_review')),
+        h('dl', { class: 'kv big' }, proposalFields(p).map(([k, val]) => [h('dt', {}, k), h('dd', { class: 'mono' }, val)])),
+        h('p', { class: 'status' }, t('fin_rgbReviewNote')),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: guard(async () => {
+          if (!confirm(`${t('fin_confirmSend')} ${p.displayAmount} ${p.ticker || p.assetId} (${p.baseUnits} base units) → ${short(p.to)}?`)) return;
+          const r = await api('finance.rgb.execute', { proposalId: p.id, confirmedId: p.id }); V.proposal = null; toast(`${t('fin_st_' + r.status)}${r.txid ? ` · ${r.txid}` : ''}`); await load('rgb');
+        }) }, t('fin_confirmSendBtn')), h('button', { class: 'btn', onClick: () => { V.proposal = null; rerender(); } }, t('cancel'))));
+    }
+    const f = V.rgbForm;
+    if (!f.assetId && d.assets?.length) f.assetId = d.assets[0].assetId;
+    return h('div', { class: 'card' }, h('h3', {}, t('fin_rgbSend')),
+      h('div', { class: 'form tight' },
+        h('label', {}, t('fin_rgbAsset')), d.assets?.length
+          ? h('select', { onChange: e => { f.assetId = e.target.value; } }, d.assets.map(a => h('option', { value: a.assetId, selected: f.assetId === a.assetId }, `${a.ticker || a.name} (${short(a.assetId)})`)))
+          : h('input', { type: 'text', class: 'mono', value: f.assetId, placeholder: 'rgb:…', onInput: e => { f.assetId = e.target.value.trim(); } }),
+        h('label', {}, t('fin_rgbInvoice')), h('input', { type: 'text', class: 'mono', value: f.invoice, placeholder: 'rgb:~/~/~/sbc:utxob:…', onInput: e => { f.invoice = e.target.value.trim(); } }),
+        h('label', {}, t('fin_rgbAmount')), h('input', { type: 'text', class: 'num', value: f.amount, placeholder: '12.5', onInput: e => { f.amount = e.target.value.trim(); } })),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn primary', onClick: guard(async () => {
+        V.proposal = await api('finance.rgb.prepare', { assetId: f.assetId, invoice: f.invoice, amount: f.amount }); rerender();
+      }) }, t('fin_prepare')), h('span', { class: 'status' }, t('fin_rgbPrepareNote')), h('span', { class: 'status' }, `· ${testSendNote(document.documentElement.lang)}`)));
+  }
+  function rgbProposals(d) {
+    if (!d.proposals?.length) return null;
+    return h('div', { class: 'card flush' }, h('h3', { class: 'pad' }, t('fin_proposals')), h('table', { class: 'list' },
+      h('tr', {}, h('th', {}, 'id'), h('th', {}, t('fin_asset')), h('th', {}, t('fin_to')), h('th', {}, t('fin_amount')), h('th', {}, t('state')), h('th', {})),
+      d.proposals.map(p => h('tr', {}, h('td', { class: 'num' }, p.id.slice(0, 10)), h('td', {}, p.ticker || short(p.assetId)),
+        h('td', { class: 'num', title: p.to }, short(p.to)), h('td', { class: 'num' }, `${p.displayAmount} (${p.baseUnits})`),
+        h('td', {}, h('span', { class: `chip ${p.status === 'confirmed' ? 'ok' : ['unknown', 'rejected', 'failed'].includes(p.status) ? 'err' : 'warn'}` }, t(`fin_st_${p.status}`))),
+        h('td', {}, ['submitted', 'unknown', 'executing'].includes(p.status) && (p.txid || p.sendStartedAt)
+          ? h('button', { class: 'btn sm', onClick: guard(async () => { const r = await api('finance.rgb.reconcile', { proposalId: p.id }); toast(`${t('fin_reconciled')} · ${t(`fin_st_${r.status}`)}`); await load('rgb'); }) }, t('fin_reconcile')) : null)))));
   }
 
   // ---------- other protocols ----------

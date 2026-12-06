@@ -87,12 +87,20 @@ export function reviewCard(p, caps, lang = 'en') {
         : [kv(it ? 'Azione' : 'Action', 'send'), kv('Mint', p.mintUrl),
           kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats ?? 0)} sat`),
           ...(p.locktimeSeconds != null ? [kv('Locktime', `${p.locktimeSeconds}s`)] : [])])
+    : p.rail === 'rgb'
+      ? [kv(it ? 'Nodo' : 'Node', p.wallet),
+        kv('Asset', p.ticker ? `${p.ticker} (${p.assetId})` : p.assetId),
+        kv(it ? 'Importo' : 'Amount', `${t.bold(p.displayAmount)}${p.ticker ? ` ${p.ticker}` : ''} ${t.faint(`(${p.baseUnits} base units)`)}`),
+        kv(it ? 'Destinatario' : 'Recipient', p.to),
+        kv('Endpoints', Array.isArray(p.transportEndpoints) && p.transportEndpoints.length ? p.transportEndpoints.join(', ') : '(node default)')]
       : [kv(it ? 'Wallet' : 'Wallet', p.wallet), kv(it ? 'Destinatario' : 'Recipient', p.to),
         kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats)} sat ${t.faint(`· ${p.feeRate} sat/vB`)}`)];
   const note = p.rail === 'lightning' || (p.rail === 'cashu' && p.action === 'melt')
     ? (it ? 'Niente viene pagato finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is paid until you confirm. No rush: you decide.')
     : p.rail === 'cashu'
       ? (it ? 'Niente viene emesso finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is emitted until you confirm. No rush: you decide.')
+    : p.rail === 'rgb'
+      ? (it ? 'Niente viene inviato finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is sent until you confirm. No rush: you decide.')
       : (it ? 'Niente viene firmato finché non confermi. Nessuna fretta: firmi tu.' : 'Nothing is signed until you confirm. No rush: you sign.');
   return box(`${t.bold(it ? 'Controlla la proposta' : 'Review the proposal')}  ${t.faint(`${p.rail || 'bitcoin'} · ${p.network}`)}`, [
     ...rows, kv(it ? 'Scade' : 'Expires', p.expiresAt), kv('id', p.id),
@@ -106,7 +114,8 @@ export function financeBox(state, caps, lang = 'en') {
   const policy = p ? [kv(it ? 'Massimo per pagamento' : 'Per payment', `${n(p.maxPaymentSats)} sat`, 24), kv(it ? 'Limite giornaliero' : 'Daily limit', `${n(p.dailyLimitSats)} sat`, 24),
     kv(it ? 'Commissione massima' : 'Max fee', `${n(p.maxFeeSats)} sat`, 24), kv(it ? 'Riserva minima' : 'Min reserve', `${n(p.minReserveSats)} sat`, 24)]
     : [t.faint(it ? 'Nessuna policy: imposta i limiti prima di qualsiasi invio.' : 'No policy yet: set limits before any send.')];
-  const recent = (state.proposals || []).slice(-5).map(x => `${t.faint(String(x.id).slice(0, 10))}  ${x.rail || 'bitcoin'}  ${n(x.amountSats)} sat  ${t.faint(x.status)}`);
+  const amountText = x => x.rail === 'rgb' ? `${x.displayAmount} ${x.ticker || x.assetId}` : `${n(x.amountSats)} sat`;
+  const recent = (state.proposals || []).slice(-5).map(x => `${t.faint(String(x.id).slice(0, 10))}  ${x.rail || 'bitcoin'}  ${amountText(x)}  ${t.faint(x.status)}`);
   return [box(it ? 'Policy di spesa' : 'Spending policy', policy, caps), ...(recent.length ? [box(it ? 'Proposte' : 'Proposals', recent, caps)] : [])].join('\n');
 }
 

@@ -550,8 +550,8 @@ export function createController({ home, appDir, agents = [], emit = () => {}, s
   }
 
   // ---- public API (§3) ----
-  const rgb = createRgb({ config, fetchImpl: rgbFetch, mcpToolsImpl: rgbMcpTools, wdkAccountImpl: rgbWdkAccount, kaleidoHome: rgbHome, kaleidoBin: rgbKaleido });
-  const finance = createFinance({ home, emit, configImpl: configOverride ? () => configOverride : undefined, saveConfigImpl: configOverride ? () => {} : undefined, fetchImpl: financeFetch });
+  const rgb = createRgb({ config, fetchImpl: rgbFetch, mcpToolsImpl: rgbMcpTools, wdkAccountImpl: rgbWdkAccount, kaleidoHome: rgbHome, kaleidoBin: rgbKaleido, financeRoot: path.join(home, 'desktop'), emit });
+  const finance = createFinance({ home, emit, configImpl: configOverride ? () => configOverride : undefined, saveConfigImpl: configOverride ? () => {} : undefined, fetchImpl: financeFetch, rgb });
   // ---- scheduled tasks: the scheduler starts a chat in manual mode, so every change still waits for a human approval ----
   const schedules = new Map(loadJSON(files.schedules, []).map(x => [x.id, x]));
   const saveSchedules = () => atomicJSON(files.schedules, [...schedules.values()]);

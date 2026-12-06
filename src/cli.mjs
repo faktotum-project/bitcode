@@ -43,7 +43,7 @@ import { TurnCheckpoint } from "./checkpoint.mjs";
 import { resolveNetwork } from "./bitcoin/network.mjs";
 import { wallet } from "./bitcoin/wallet.mjs";
 import { executeProposal, financeStatus, prepareProposal, reconcileProposal, recoverProposal, setFinancePolicy } from "./finance/engine.mjs";
-import { createRails, isBolt11 } from "./finance/rails/index.mjs";
+import { createRails, isBolt11, isRgbTarget } from "./finance/rails/index.mjs";
 import { proposalFields } from "./finance/review.mjs";
 import { assertFinanceModel, financeAgentTools } from "./finance/agent.mjs";
 import { recoverFinanceLock } from "./finance/store.mjs";
@@ -430,71 +430,80 @@ async function walletCommand(sub, config) {
 
 async function financeCommand(args, config, opts) {
   const [sub, ...values] = args;
-  if (sub === "status") {
-    const caps = detectCaps();
-    return process.stdout.isTTY && !opts.json && caps.level !== "text" ? out(financeBox(financeStatus(), caps, satLang())) : printData(financeStatus(), opts);
-  }
-  if (sub === "policy") {
-    if (!process.stdin.isTTY || opts.json || values.length !== 4) throw new Error("usage (interactive terminal): bitcode finance policy <max-payment-sats> <daily-limit-sats> <max-fee-sats> <min-reserve-sats>");
-    const [maxPaymentSats, dailyLimitSats, maxFeeSats, minReserveSats] = values;
-    const policy = { maxPaymentSats, dailyLimitSats, maxFeeSats, minReserveSats };
-    out(`Financial policy (sats): ${JSON.stringify(policy)}`);
-    if ((await question('Type "SET POLICY" to apply: ')).trim() !== "SET POLICY") return out("cancelled");
-    return printData(setFinancePolicy(policy), opts);
-  }
-  if (sub === "prepare") {
-    const rails = createRails();
-    const [target, ...rest] = values;
-    if (target === "cashu") {
-      const [action, arg, opt] = rest;
-      if (action === "send" && rest.length >= 2 && rest.length <= 3) {
-        return printData(await prepareProposal(rails.cashu, config, { action: "send", amountSats: arg, locktimeSeconds: opt }), opts);
-      }
-      if (action === "melt" && rest.length >= 2 && rest.length <= 3) {
-        return printData(await prepareProposal(rails.cashu, config, { action: "melt", invoice: arg.replace(/^lightning:/i, ""), maxFeeSats: opt }), opts);
-      }
-      throw new Error("usage: bitcode finance prepare cashu send <amount-sats> [locktime-seconds] | cashu melt <bolt11-invoice> [max-fee-sats]");
-    }
-    if (isBolt11(target)) {
-      if (rest.length > 1) throw new Error("usage: bitcode finance prepare <bolt11-invoice> [max-fee-sats]");
-      return printData(await prepareProposal(rails.lightning, config, { invoice: target.replace(/^lightning:/i, ""), maxFeeSats: rest[0] }), opts);
-    }
-    if (values.length < 2 || values.length > 3) throw new Error("usage: bitcode finance prepare <address> <amount-sats> [fee-rate-sat/vB] | <bolt11-invoice> [max-fee-sats] | cashu <send|melt> ...");
-    return printData(await prepareProposal(rails.bitcoin, config, { to: values[0], amountSats: values[1], feeRate: values[2] }), opts);
-  }
-  if (sub === "execute") {
-    if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance execute requires an interactive terminal and a proposal id");
-    const result = await executeProposal(createRails(), config, values[0], { approve: async proposal => {
+  try {
+    if (sub === "status") {
       const caps = detectCaps();
-      if (caps.level !== "text") out("\n" + reviewCard(proposal, caps, satLang()));
-      else {
-        out(`\nReview ${proposal.rail} payment:`);
-        for (const [label, value] of proposalFields(proposal)) out(`  ${label}: ${value}`);
+      return process.stdout.isTTY && !opts.json && caps.level !== "text" ? out(financeBox(financeStatus(), caps, satLang())) : printData(financeStatus(), opts);
+    }
+    if (sub === "policy") {
+      if (!process.stdin.isTTY || opts.json || values.length !== 4) throw new Error("usage (interactive terminal): bitcode finance policy <max-payment-sats> <daily-limit-sats> <max-fee-sats> <min-reserve-sats>");
+      const [maxPaymentSats, dailyLimitSats, maxFeeSats, minReserveSats] = values;
+      const policy = { maxPaymentSats, dailyLimitSats, maxFeeSats, minReserveSats };
+      out(`Financial policy (sats): ${JSON.stringify(policy)}`);
+      if ((await question('Type "SET POLICY" to apply: ')).trim() !== "SET POLICY") return out("cancelled");
+      return printData(setFinancePolicy(policy), opts);
+    }
+    if (sub === "prepare") {
+      const rails = createRails();
+      const [target, ...rest] = values;
+      if (target === "cashu") {
+        const [action, arg, opt] = rest;
+        if (action === "send" && rest.length >= 2 && rest.length <= 3) {
+          return printData(await prepareProposal(rails.cashu, config, { action: "send", amountSats: arg, locktimeSeconds: opt }), opts);
+        }
+        if (action === "melt" && rest.length >= 2 && rest.length <= 3) {
+          return printData(await prepareProposal(rails.cashu, config, { action: "melt", invoice: arg.replace(/^lightning:/i, ""), maxFeeSats: opt }), opts);
+        }
+        throw new Error("usage: bitcode finance prepare cashu send <amount-sats> [locktime-seconds] | cashu melt <bolt11-invoice> [max-fee-sats]");
       }
-      out("Paying can move funds. An uncertain result will not be retried automatically.");
-      const answer = await question("Type the full proposal ID to approve: ");
-      return answer.trim() === proposal.id;
-    } });
-    return printData(result, opts);
+      if (isBolt11(target)) {
+        if (rest.length > 1) throw new Error("usage: bitcode finance prepare <bolt11-invoice> [max-fee-sats]");
+        return printData(await prepareProposal(rails.lightning, config, { invoice: target.replace(/^lightning:/i, ""), maxFeeSats: rest[0] }), opts);
+      }
+      if (isRgbTarget(target) || isRgbTarget(values[1])) {
+        if (values.length !== 3) throw new Error("usage: bitcode finance prepare <rgb-invoice> <asset-id> <amount>");
+        const [invoice, assetId, amount] = isRgbTarget(target) ? values : [values[1], values[0], values[2]];
+        return printData(await prepareProposal(rails.rgb, config, { assetId, invoice, amount }), opts);
+      }
+      if (values.length < 2 || values.length > 3) throw new Error("usage: bitcode finance prepare <address> <amount-sats> [fee-rate-sat/vB] | <bolt11-invoice> [max-fee-sats] | cashu <send|melt> ... | <rgb-invoice> <asset-id> <amount>");
+      return printData(await prepareProposal(rails.bitcoin, config, { to: values[0], amountSats: values[1], feeRate: values[2] }), opts);
+    }
+    if (sub === "execute") {
+      if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance execute requires an interactive terminal and a proposal id");
+      const result = await executeProposal(createRails(), config, values[0], { approve: async proposal => {
+        const caps = detectCaps();
+        if (caps.level !== "text") out("\n" + reviewCard(proposal, caps, satLang()));
+        else {
+          out(`\nReview ${proposal.rail} payment:`);
+          for (const [label, value] of proposalFields(proposal)) out(`  ${label}: ${value}`);
+        }
+        out("Paying can move funds. An uncertain result will not be retried automatically.");
+        const answer = await question("Type the full proposal ID to approve: ");
+        return answer.trim() === proposal.id;
+      } });
+      return printData(result, opts);
+    }
+    if (sub === "reconcile") {
+      if (values.length !== 1) throw new Error("usage: bitcode finance reconcile <proposal-id>");
+      return printData(await reconcileProposal(createRails(), config, values[0]), opts);
+    }
+    if (sub === "recover") {
+      if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance recover requires an interactive terminal and a proposal id");
+      const proposal = financeStatus().proposals.find(p => p.id === values[0]);
+      if (!proposal || proposal.status !== "executing") throw new Error("proposal is not in executing state");
+      out(`Interrupted ${proposal.rail} proposal ${proposal.id}\nReference: ${proposal.txid || (proposal.sendStartedAt && (proposal.meltQuoteId || proposal.paymentHash || proposal.tokenHash || proposal.to || proposal.id)) || "none recorded"}`);
+      if ((await question("Type the full proposal ID to recover its state: ")).trim() !== proposal.id) return out("cancelled");
+      return printData(recoverProposal(createRails(), proposal.id), opts);
+    }
+    if (sub === "unlock") {
+      if (!process.stdin.isTTY || opts.json || values.length) throw new Error("finance unlock requires an interactive terminal");
+      if ((await question('Type "UNLOCK" after inspecting the process: ')).trim() !== "UNLOCK") return out("cancelled");
+      return out(recoverFinanceLock() ? "stale lock removed; inspect finance status and reconcile uncertain payments" : "no lock present");
+    }
+    throw new Error("usage: bitcode finance <status|policy|prepare|execute|reconcile|recover|unlock>");
+  } finally {
+    await closeMcpConnections();
   }
-  if (sub === "reconcile") {
-    if (values.length !== 1) throw new Error("usage: bitcode finance reconcile <proposal-id>");
-    return printData(await reconcileProposal(createRails(), config, values[0]), opts);
-  }
-  if (sub === "recover") {
-    if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance recover requires an interactive terminal and a proposal id");
-    const proposal = financeStatus().proposals.find(p => p.id === values[0]);
-    if (!proposal || proposal.status !== "executing") throw new Error("proposal is not in executing state");
-    out(`Interrupted ${proposal.rail} proposal ${proposal.id}\nReference: ${proposal.txid || (proposal.sendStartedAt && (proposal.meltQuoteId || proposal.paymentHash || proposal.tokenHash || proposal.id)) || "none recorded"}`);
-    if ((await question("Type the full proposal ID to recover its state: ")).trim() !== proposal.id) return out("cancelled");
-    return printData(recoverProposal(createRails(), proposal.id), opts);
-  }
-  if (sub === "unlock") {
-    if (!process.stdin.isTTY || opts.json || values.length) throw new Error("finance unlock requires an interactive terminal");
-    if ((await question('Type "UNLOCK" after inspecting the process: ')).trim() !== "UNLOCK") return out("cancelled");
-    return out(recoverFinanceLock() ? "stale lock removed; inspect finance status and reconcile uncertain payments" : "no lock present");
-  }
-  throw new Error("usage: bitcode finance <status|policy|prepare|execute|reconcile|recover|unlock>");
 }
 
 // Remote (API) providers: one selectable entry per provider, using its default

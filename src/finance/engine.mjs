@@ -71,7 +71,10 @@ export async function prepareProposal(adapter, config, input, { root = process.c
   const { policy, policyVersion } = store.read();
   if (!policy) throw new Error("set an explicit financial policy first");
   const intent = adapter.intent(input);
-  if (!Number.isSafeInteger(intent.amountSats) || intent.amountSats <= 0) throw new Error("amountSats must be a positive safe integer");
+  const isAssetRail = adapter.rail === "rgb" && typeof intent.assetId === "string";
+  if (!Number.isSafeInteger(intent.amountSats) || (isAssetRail ? intent.amountSats < 0 : intent.amountSats <= 0)) {
+    throw new Error(isAssetRail ? "amountSats must be a nonnegative safe integer" : "amountSats must be a positive safe integer");
+  }
   if (intent.amountSats > policy.maxPaymentSats) throw new Error("payment exceeds per-payment limit");
   const { expiresAt: railExpiry, ...draft } = await adapter.prepare(ctx, intent, policy);
   const lifetimeEnd = Math.min(now.getTime() + PROPOSAL_TTL_MS, railExpiry ? new Date(railExpiry).getTime() : Infinity);
@@ -90,7 +93,10 @@ export async function prepareProposal(adapter, config, input, { root = process.c
     if (conflict) throw new Error(conflict);
     checkPolicy(current.policy, proposal, current, now);
     current.proposals.push(proposal);
-    audit("prepared", proposal.id, { rail: proposal.rail, network: proposal.network, amountSats: proposal.amountSats });
+    audit("prepared", proposal.id, {
+      rail: proposal.rail, network: proposal.network, amountSats: proposal.amountSats,
+      ...(proposal.assetId ? { assetId: proposal.assetId, baseUnits: proposal.baseUnits } : {}),
+    });
     return publicProposal(proposal);
   });
 }
