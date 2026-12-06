@@ -1,6 +1,6 @@
 # bitcode: full reference
 
-A terminal coding and Bitcoin agent, written in Node.js ESM. CLI and Desktop share one version (`0.4.0` on the 1.0 release track; see [CHANGELOG.md](../CHANGELOG.md) and [docs/releases/1.0.md](releases/1.0.md)). All financial operations run on test networks only until an external security review is completed.
+A terminal coding and Bitcoin agent, written in Node.js ESM. CLI and Desktop share one version (`1.0.0`; see [CHANGELOG.md](../CHANGELOG.md) and [docs/releases/1.0.md](releases/1.0.md)). All financial operations run on test networks only until an external security review is completed.
 
 ## Install and run
 
