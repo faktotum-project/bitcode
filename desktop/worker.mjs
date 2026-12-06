@@ -9,7 +9,7 @@ import { runSubagent } from '../src/subagents.mjs';
 import { nodeToolSchemas } from '../src/node/tools.mjs';
 import { loadSkills, readSkillResource } from '../src/context.mjs';
 import { runSat } from '../src/sat-runtime.mjs';
-import { readFileTool, writeFileTool, editFileTool, listDirTool, grepTool, globTool, applyEdits } from '../src/tools.mjs';
+import { createFileTools, applyEdits } from '../src/file-tools.mjs';
 import { workspacePath, hash } from './core/primitives.mjs';
 import { DESKTOP_CAPABILITIES } from './core/prompt.mjs';
 
@@ -44,20 +44,20 @@ async function run(input) {
   // every path passes workspacePath (denied names, symlink escapes), search results never list denied
   // paths, and writes go through the controller's lease and approval with the exact new content.
   const DENIED = /(^|\/)(\.bitcode|\.aws|\.ssh|\.gnupg)(\/|:|$)/;
-  const confined = tool => ({ ...tool, run: async (args, ctx) => {
-    workspacePath(root, args.path || '.');
-    const out = await tool.run(args, ctx);
-    return ['grep', 'glob'].includes(tool.name) ? String(out).split('\n').filter(line => !DENIED.test(line)).join('\n') : out;
-  } });
+  const filterSearchOutput = out => String(out).split('\n').filter(line => !DENIED.test(line)).join('\n');
   const write = (relative, content) => { const f = workspacePath(root, relative, { write: true }); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, content); };
   const tools = [
-    ...[readFileTool(root), listDirTool(root), grepTool(root), globTool(root)].map(confined),
-    { ...writeFileTool(root), run: args => gate({ tool: 'write_file', args: { path: args.path, content: args.content ?? '' }, baseVersion: version(args.path) }, () => { write(args.path, args.content ?? ''); return `wrote ${args.path}`; }) },
-    { ...editFileTool(root), run: args => {
-      const original = read(args.path);
-      const next = applyEdits(original, args.edits || [{ old_string: args.old_string, new_string: args.new_string }], args.path);
-      return gate({ tool: 'edit_file', args: { path: args.path, content: next }, baseVersion: hash(original) }, () => { write(args.path, next); return `edited ${args.path}`; });
-    } },
+    ...createFileTools({
+      root,
+      resolvePath: (r, p, o) => workspacePath(r, p, o),
+      filterSearchOutput,
+      writeFile: args => gate({ tool: 'write_file', args: { path: args.path, content: args.content ?? '' }, baseVersion: version(args.path) }, () => { write(args.path, args.content ?? ''); return `wrote ${args.path}`; }),
+      editFile: args => {
+        const original = read(args.path);
+        const next = applyEdits(original, args.edits || [{ old_string: args.old_string, new_string: args.new_string }], args.path);
+        return gate({ tool: 'edit_file', args: { path: args.path, content: next }, baseVersion: hash(original) }, () => { write(args.path, next); return `edited ${args.path}`; });
+      },
+    }),
     { name: 'bash', description: 'Run a command in the isolated project; direct network is unavailable. Use network_fetch for an approved destination.', parameters: schema({ command: string }), run: args => gate({ tool: 'bash', args }, () => new Promise((resolve, reject) => {
       const proc = spawn('/bin/bash', ['--noprofile', '--norc', '-c', args.command], { cwd: root, env: { PATH: '/usr/bin:/bin', HOME: '/home/agent', LANG: 'C.UTF-8' }, detached: true });
       let output = ''; const stop = () => { try { process.kill(-proc.pid, 'SIGKILL'); } catch {} };

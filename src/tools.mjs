@@ -9,28 +9,31 @@ import { shellEnvPolicy } from "./child-env.mjs";
 import { nodeTools } from "./node/tools.mjs";
 import { workspaceTools, webSearchTool } from "./workspace-tools.mjs";
 import { resolveLightning } from "./lightning/network.mjs";
-import { readFile, writeFile, mkdir, readdir, stat } from "node:fs/promises";
-import { createHash } from "node:crypto";
-import path from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import { bitcoinTools } from "./bitcoin/tools.mjs";
 import { liquidTools } from "./liquid/tools.mjs";
 import { lightningTools, bolt11Tool } from "./lightning/tools.mjs";
 import { cashuTools } from "./cashu/tools.mjs";
 import { coinjoinTools } from "./coinjoin/tools.mjs";
 import { runSubagent } from "./subagents.mjs";
-import { projectRoot, resolveWorkspacePath, relativeProjectPath } from "./project.mjs";
+import { projectRoot, resolveWorkspacePath } from "./project.mjs";
 import { rgbTools } from "./rgb/tools.mjs";
+import {
+  readFileTool,
+  writeFileTool,
+  editFileTool,
+  listDirTool,
+  grepTool,
+  globTool,
+  applyEdits,
+  createFileTools,
+  clip,
+  fileHash,
+  assertFreshContent,
+  defaultReadHashes,
+} from "./file-tools.mjs";
 
-const MAX_RESULT_CHARS = 100_000;
 const DEFAULT_BASH_TIMEOUT = 120_000;
-const readHashes = new Map();
-
-function clip(s) {
-  s = String(s);
-  return s.length > MAX_RESULT_CHARS
-    ? s.slice(0, MAX_RESULT_CHARS) + `\n…[truncated ${s.length - MAX_RESULT_CHARS} chars]`
-    : s;
-}
 
 function resolvePath(root, p) { return resolveWorkspacePath(root, p); }
 
@@ -54,255 +57,7 @@ function bashTool(processOptions) { return {
   run: (args, context) => runShell(args, context, processOptions),
 }; }
 
-function readFileTool(root) { return {
-  name: "read_file",
-  mutating: false,
-  description: "Read a UTF-8 text file and return its contents.",
-  parameters: {
-    type: "object",
-    properties: { path: { type: "string", description: "Path to the file." }, offset: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1, maximum: 10000 }, line_numbers: { type: "boolean" } },
-    required: ["path"],
-  },
-  run: async ({ path: p, offset = 1, limit, line_numbers = false }) => {
-    const abs = resolvePath(root, p);
-    if ((await stat(abs)).size > 10 * 1024 * 1024) throw new Error("file exceeds 10 MiB; use a shell command to read a range");
-    const content = await readFile(abs, "utf8");
-    if (content.includes("\u0000")) throw new Error("binary file: use a suitable binary tool");
-    const lines = content.split("\n");
-    const selected = lines.slice(offset - 1, limit ? offset - 1 + limit : undefined);
-    readHashes.set(abs, fileHash(content));
-    return clip(line_numbers ? selected.map((l, i) => `${offset + i}: ${l}`).join("\n") : selected.join("\n"));
-  },
-}; }
-
-function writeFileTool(root) { return {
-  name: "write_file",
-  mutating: true,
-  description: "Create or overwrite a file with the given contents. Creates parent dirs.",
-  parameters: {
-    type: "object",
-    properties: {
-      path: { type: "string" },
-      content: { type: "string" }, expected_hash: { type: "string" },
-    },
-    required: ["path", "content"],
-  },
-  run: async ({ path: p, content, expected_hash }) => {
-    const abs = resolvePath(root, p);
-    await assertFresh(abs, expected_hash);
-    await mkdir(path.dirname(abs), { recursive: true });
-    await writeFile(abs, content ?? "", "utf8");
-    readHashes.set(abs, fileHash(content ?? ""));
-    return `wrote ${abs} (${(content ?? "").length} chars)`;
-  },
-}; }
-
-// Sequential exact replacements, shared with the desktop worker so both sides edit files the same way.
-export function applyEdits(content, edits, label) {
-  let updated = content;
-  for (const { old_string, new_string, replace_all = false } of edits) {
-    if (!old_string) throw new Error("old_string must be non-empty");
-    const idx = updated.indexOf(old_string);
-    if (idx === -1) throw new Error(`old_string not found in ${label}`);
-    if (!replace_all && updated.indexOf(old_string, idx + 1) !== -1) throw new Error(`old_string is not unique in ${label}; add more context or set replace_all`);
-    updated = replace_all ? updated.split(old_string).join(new_string) : updated.slice(0, idx) + new_string + updated.slice(idx + old_string.length);
-  }
-  return updated;
-}
-
-function editFileTool(root) { return {
-  name: "edit_file",
-  mutating: true,
-  description:
-    "Apply sequential exact replacements in edits[]. Each replacement must be unique unless replace_all is true. A prior read_file hash protects against stale writes.",
-  parameters: {
-    type: "object",
-    properties: { path: { type: "string" }, edits: { type: "array", minItems: 1, items: { type: "object", properties: { old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" } }, required: ["old_string", "new_string"], additionalProperties: false } }, old_string: { type: "string" }, new_string: { type: "string" }, expected_hash: { type: "string" } },
-    required: ["path"],
-  },
-  run: async ({ path: p, edits, old_string, new_string, expected_hash }) => {
-    const abs = resolvePath(root, p);
-    const content = await readFile(abs, "utf8");
-    assertFreshContent(abs, content, expected_hash, p);
-    const updated = applyEdits(content, edits || [{ old_string, new_string }], abs);
-    await writeFile(abs, updated, "utf8");
-    readHashes.set(abs, fileHash(updated));
-    return `edited ${abs}`;
-  },
-}; }
-
-function listDirTool(root) { return {
-  name: "list_dir",
-  mutating: false,
-  description: "List entries in a directory (defaults to the current directory).",
-  parameters: {
-    type: "object",
-    properties: { path: { type: "string", description: "Directory path (default '.')." } },
-  },
-  run: async ({ path: p }) => {
-    const abs = resolvePath(root, p || ".");
-    const entries = await readdir(abs);
-    const lines = await Promise.all(
-      entries.sort().map(async (name) => {
-        try {
-          const s = await stat(path.join(abs, name));
-          return s.isDirectory() ? `${name}/` : name;
-        } catch {
-          return name;
-        }
-      }),
-    );
-    return clip(lines.join("\n") || "[empty]");
-  },
-}; }
-
-// ---- search & patch tools ----
-
-const IGNORE_DIRS = new Set([
-  "node_modules", ".git", ".hg", ".svn", "dist", "build", ".cache", ".next",
-]);
-const MAX_WALK_FILE_BYTES = 2 * 1024 * 1024;
-
-// Recursively yield readable file paths under `root`, skipping vendor/VCS dirs
-// and files larger than MAX_WALK_FILE_BYTES. If `root` is itself a file, yields
-// just that file.
-async function* walkFiles(root) {
-  let st;
-  try {
-    st = await stat(root);
-  } catch {
-    return;
-  }
-  if (st.isFile()) {
-    yield root;
-    return;
-  }
-  if (!st.isDirectory()) return;
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const e of entries) {
-    const full = path.join(root, e.name);
-    if (e.isDirectory()) {
-      if (!IGNORE_DIRS.has(e.name)) yield* walkFiles(full);
-    } else if (e.isFile()) {
-      try {
-        const s = await stat(full);
-        if (s.size <= MAX_WALK_FILE_BYTES) yield full;
-      } catch {
-        // unreadable; skip
-      }
-    }
-  }
-}
-
-// Translate a glob (**, *, ?) into an anchored RegExp matched against a path.
-// `*` stops at "/"; `**` (optionally followed by "/") crosses directories.
-function globToRegExp(glob) {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        i++;
-        if (glob[i + 1] === "/") { re += "(?:.*/)?"; i++; }
-        else re += ".*";
-      } else {
-        re += "[^/]*";
-      }
-    } else if (c === "?") {
-      re += "[^/]";
-    } else if ("+.^$()[]{}|\\".includes(c)) {
-      re += "\\" + c;
-    } else {
-      re += c;
-    }
-  }
-  return new RegExp("^" + re + "$");
-}
-
-function grepTool(root) { return {
-  name: "grep",
-  mutating: false,
-  description:
-    "Search file contents by JavaScript regular expression across the working tree. Returns matches as path:line:text. Skips node_modules, .git, and binary/large files.",
-  parameters: {
-    type: "object",
-    properties: {
-      pattern: { type: "string", description: "JavaScript regular expression matched per line." },
-      path: { type: "string", description: "Directory or file to search (default '.')." },
-      glob: { type: "string", description: "Optional filename glob to restrict files, e.g. '*.mjs'." },
-      ignore_case: { type: "boolean", description: "Case-insensitive match (default false)." },
-      max_results: { type: "number", description: "Max matching lines (default 200)." },
-    },
-    required: ["pattern"],
-  },
-  run: async ({ pattern, path: p = ".", glob, ignore_case, max_results = 200 }) => {
-    let re;
-    try {
-      re = new RegExp(pattern, ignore_case ? "i" : "");
-    } catch (e) {
-      return `ERROR: invalid regex: ${e.message}`;
-    }
-    const nameRe = glob ? globToRegExp(glob) : null;
-    const searchRoot = resolvePath(root, p);
-    const results = [];
-    for await (const file of walkFiles(searchRoot)) {
-      if (nameRe && !nameRe.test(glob.includes("/") ? path.relative(searchRoot, file).split(path.sep).join("/") : path.basename(file))) continue;
-      let content;
-      try {
-        content = await readFile(file, "utf8");
-      } catch {
-        continue;
-      }
-      if (content.includes("\u0000")) continue; // binary
-      const rel = relativeProjectPath(root, file);
-      const lines = content.split("\n");
-      for (let i = 0; i < lines.length; i++) {
-        if (re.test(lines[i])) {
-          results.push(`${rel}:${i + 1}:${lines[i].slice(0, 300)}`);
-          if (results.length >= max_results) {
-            return clip(results.join("\n") + `\n…[capped at ${max_results} matches]`);
-          }
-        }
-      }
-    }
-    return results.length ? clip(results.join("\n")) : "[no matches]";
-  },
-}; }
-
-function globTool(root) { return {
-  name: "glob",
-  mutating: false,
-  description:
-    "List files matching a glob pattern (supports **, *, ?) under a base directory. Skips node_modules and .git. Paths are returned relative to the cwd, sorted.",
-  parameters: {
-    type: "object",
-    properties: {
-      pattern: { type: "string", description: "Glob such as 'src/**/*.mjs' or '*.json'." },
-      path: { type: "string", description: "Base directory to search from (default '.')." },
-      max_results: { type: "number", description: "Max paths to return (default 500)." },
-    },
-    required: ["pattern"],
-  },
-  run: async ({ pattern, path: p = ".", max_results = 500 }) => {
-    const searchRoot = resolvePath(root, p);
-    const re = globToRegExp(pattern);
-    const found = [];
-    for await (const file of walkFiles(searchRoot)) {
-      const rel = path.relative(searchRoot, file);
-      if (re.test(rel)) {
-        found.push(relativeProjectPath(root, file) || rel);
-        if (found.length >= max_results) break;
-      }
-    }
-    found.sort();
-    return found.length ? clip(found.join("\n")) : "[no files matched]";
-  },
-}; }
+// ---- patch tool ----
 
 // Apply a unified diff to one file's content. Strictly verifies context and
 // removed lines against the source (no fuzzy matching), so a bad diff fails
@@ -398,23 +153,12 @@ function patchTool(root) { return {
       return `ERROR: patch does not apply: ${e.message}`;
     }
     await writeFile(abs, updated, "utf8");
-    readHashes.set(abs, fileHash(updated));
+    defaultReadHashes.set(abs, fileHash(updated));
     return `patched ${abs}`;
   },
 }; }
 
-function fileHash(content) { return createHash("sha256").update(content).digest("hex"); }
-async function assertFresh(abs, expectedHash) {
-  let content = null;
-  try { content = await readFile(abs, "utf8"); } catch (err) { if (err.code !== "ENOENT") throw err; }
-  if (content != null) assertFreshContent(abs, content, expectedHash, abs);
-  else if (expectedHash || readHashes.has(abs)) throw new Error(`stale file hash for ${abs}; read the file again before editing`);
-}
-function assertFreshContent(abs, content, expectedHash, label) {
-  const actualHash = fileHash(content);
-  if ((expectedHash && expectedHash !== actualHash) || (readHashes.has(abs) && readHashes.get(abs) !== actualHash)) throw new Error(`stale file hash for ${label}; read the file again before editing`);
-}
-function genericTools(root, processOptions) { return [bashTool(processOptions), readFileTool(root), writeFileTool(root), editFileTool(root), listDirTool(root), grepTool(root), globTool(root), patchTool(root)]; }
+function genericTools(root, processOptions) { return [bashTool(processOptions), ...createFileTools({ root }), patchTool(root)]; }
 
 // ---- external tool registry (for plugins / future MCP) ----
 // A mutable box of extra tools folded into every session. Kept separate from
@@ -522,5 +266,5 @@ export function buildTools(config = {}, { modelRef, agents = [], system = "", li
   return [...realTools.filter(t => t.name !== "subagent"), subagentTool({ modelRef, agents, system, realTools })];
 }
 
-// File tool definitions for hosts that enforce their own boundary around them (the desktop worker).
-export { readFileTool, writeFileTool, editFileTool, listDirTool, grepTool, globTool };
+// Shared file-tool exports for backward compatibility and hosts that configure their own boundary.
+export { readFileTool, writeFileTool, editFileTool, listDirTool, grepTool, globTool, applyEdits, createFileTools };
