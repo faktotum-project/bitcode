@@ -503,8 +503,8 @@ export function buildTools(config = {}, { modelRef, agents = [], system = "", li
     ...registeredTools().filter(tool => !tool.profile || tool.profile === profile),
   ];
   if (profile === "bitcoin") base.push(
-    ...bitcoinTools(config), ...liquidTools(config), bolt11Tool,
-    ...(lightning ? lightningTools(lightning) : []), ...cashuTools(config), ...coinjoinTools(config),
+    ...bitcoinTools(config, { root }), ...liquidTools(config), bolt11Tool,
+    ...(lightning ? lightningTools(lightning, { root }) : []), ...cashuTools(config), ...coinjoinTools(config),
   );
   // Dedup by name, last wins — a registered tool may override a built-in.
   const realTools = [...new Map(base.map((t) => [t.name, t])).values()];

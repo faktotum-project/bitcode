@@ -75,11 +75,17 @@ const kv = (k, v, w = 11) => `${t.faint(k.padEnd(w))}${v}`;
 // Payment review: same facts, same confirmation rule as before; only the presentation changes.
 export function reviewCard(p, caps, lang = 'en') {
   const it = lang === 'it', n = x => Number(x).toLocaleString(it ? 'it-IT' : 'en-US');
-  return box(`${t.bold(it ? 'Controlla la proposta' : 'Review the proposal')}  ${t.faint(p.network)}`, [
-    kv(it ? 'Wallet' : 'Wallet', p.wallet), kv(it ? 'Destinatario' : 'Recipient', p.to),
-    kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats)} sat ${t.faint(`· ${p.feeRate} sat/vB`)}`),
-    kv(it ? 'Scade' : 'Expires', p.expiresAt), kv('id', p.id),
-    '', t.faint(it ? 'Niente viene firmato finché non confermi. Nessuna fretta: firmi tu.' : 'Nothing is signed until you confirm. No rush: you sign.')
+  const rows = p.rail === 'lightning'
+    ? [kv(it ? 'Nodo' : 'Node', p.wallet), kv(it ? 'Beneficiario' : 'Payee', p.to),
+      kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione max' : 'Fee limit', `${it ? 'fino a' : 'up to'} ${n(p.feeLimitSats)} sat`),
+      kv('hash', p.paymentHash), ...(p.description ? [kv(it ? 'Descrizione' : 'Description', p.description)] : [])]
+    : [kv(it ? 'Wallet' : 'Wallet', p.wallet), kv(it ? 'Destinatario' : 'Recipient', p.to),
+      kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats)} sat ${t.faint(`· ${p.feeRate} sat/vB`)}`)];
+  return box(`${t.bold(it ? 'Controlla la proposta' : 'Review the proposal')}  ${t.faint(`${p.rail || 'bitcoin'} · ${p.network}`)}`, [
+    ...rows, kv(it ? 'Scade' : 'Expires', p.expiresAt), kv('id', p.id),
+    '', t.faint(p.rail === 'lightning'
+      ? (it ? 'Niente viene pagato finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is paid until you confirm. No rush: you decide.')
+      : (it ? 'Niente viene firmato finché non confermi. Nessuna fretta: firmi tu.' : 'Nothing is signed until you confirm. No rush: you sign.'))
   ], caps, { accent: true });
 }
 
@@ -89,7 +95,7 @@ export function financeBox(state, caps, lang = 'en') {
   const policy = p ? [kv(it ? 'Massimo per pagamento' : 'Per payment', `${n(p.maxPaymentSats)} sat`, 24), kv(it ? 'Limite giornaliero' : 'Daily limit', `${n(p.dailyLimitSats)} sat`, 24),
     kv(it ? 'Commissione massima' : 'Max fee', `${n(p.maxFeeSats)} sat`, 24), kv(it ? 'Riserva minima' : 'Min reserve', `${n(p.minReserveSats)} sat`, 24)]
     : [t.faint(it ? 'Nessuna policy: imposta i limiti prima di qualsiasi invio.' : 'No policy yet: set limits before any send.')];
-  const recent = (state.proposals || []).slice(-5).map(x => `${t.faint(String(x.id).slice(0, 10))}  ${n(x.amountSats)} sat  ${t.faint(x.status)}`);
+  const recent = (state.proposals || []).slice(-5).map(x => `${t.faint(String(x.id).slice(0, 10))}  ${x.rail || 'bitcoin'}  ${n(x.amountSats)} sat  ${t.faint(x.status)}`);
   return [box(it ? 'Policy di spesa' : 'Spending policy', policy, caps), ...(recent.length ? [box(it ? 'Proposte' : 'Proposals', recent, caps)] : [])].join('\n');
 }
 

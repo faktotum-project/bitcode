@@ -1,5 +1,6 @@
 // @ts-check
-import { financeStatus, prepareBitcoin } from "./bitcoin.mjs";
+import { financeStatus, prepareProposal } from "./engine.mjs";
+import { createRails } from "./rails/index.mjs";
 
 export function assertFinanceModel(target) {
   if (target.provider?.api !== "openai") throw new Error("finance mode requires a local OpenAI-compatible model endpoint");
@@ -8,11 +9,12 @@ export function assertFinanceModel(target) {
     throw new Error("finance mode requires a loopback HTTP model endpoint");
 }
 
-export function financeAgentTools(config, root = process.cwd()) {
-  return [
+export function financeAgentTools(config, root = process.cwd(), rails = createRails()) {
+  /** @type {any[]} */
+  const tools = [
     {
       name: "finance_status", mutating: false,
-      description: "Show the explicit Bitcoin testnet policy and proposal statuses; no signing or payment capability.",
+      description: "Show the spending policy and proposal statuses on every rail; no signing or payment capability.",
       parameters: { type: "object", properties: {} },
       run: () => financeStatus({ root }),
     },
@@ -24,7 +26,17 @@ export function financeAgentTools(config, root = process.cwd()) {
         amount_sats: { type: "integer", minimum: 1 },
         fee_rate: { type: "number", exclusiveMinimum: 0 },
       }, required: ["to", "amount_sats"], additionalProperties: false },
-      run: ({ to, amount_sats, fee_rate }) => prepareBitcoin(config, { to, amountSats: amount_sats, feeRate: fee_rate, root }),
+      run: ({ to, amount_sats, fee_rate }) => prepareProposal(rails.bitcoin, config, { to, amountSats: amount_sats, feeRate: fee_rate }, { root }),
     },
   ];
+  if (config.lightning?.lndRestUrl) tools.push({
+    name: "finance_prepare_invoice", mutating: true,
+    description: "Prepare a proposal to pay a BOLT11 invoice from the test Lightning node, with a fee maximum. Returns a proposal ID for separate human review; cannot pay.",
+    parameters: { type: "object", properties: {
+      invoice: { type: "string", minLength: 1 },
+      max_fee_sats: { type: "integer", minimum: 0 },
+    }, required: ["invoice"], additionalProperties: false },
+    run: ({ invoice, max_fee_sats }) => prepareProposal(rails.lightning, config, { invoice, maxFeeSats: max_fee_sats }, { root }),
+  });
+  return tools;
 }

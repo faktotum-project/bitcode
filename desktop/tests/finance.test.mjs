@@ -49,7 +49,10 @@ test('execution needs a human origin and the exact proposal id the human confirm
   await assert.rejects(f.methods['finance.bitcoin.execute']({ proposalId: 'a', confirmedId: 'a' }, 'worker'), { code: 'FORBIDDEN_ORIGIN' });
   await assert.rejects(f.methods['finance.bitcoin.execute']({ proposalId: 'a', confirmedId: 'b' }, 'ui:1'), { code: 'APPROVAL_DIGEST_MISMATCH' });
   const c = createController({ home: mkdtempSync(path.join(tmpdir(), 'bitcode-fin-c-')), config: {}, sandbox: { available: true } });
-  for (const m of ['finance.bitcoin.execute', 'finance.bitcoin.prepare', 'finance.configure', 'finance.cashuAllow', 'finance.bitcoin.createWallet'])
+  await assert.rejects(f.methods['finance.lightning.execute']({ proposalId: 'a', confirmedId: 'a' }, 'worker'), { code: 'FORBIDDEN_ORIGIN' });
+  await assert.rejects(f.methods['finance.lightning.execute']({ proposalId: 'a', confirmedId: 'b' }, 'ui:1'), { code: 'APPROVAL_DIGEST_MISMATCH' });
+  await assert.rejects(f.methods['finance.lightning.prepare']({ invoice: 'lntbs1' }), { code: 'ENV_UNVERIFIED' });
+  for (const m of ['finance.bitcoin.execute', 'finance.bitcoin.prepare', 'finance.configure', 'finance.cashuAllow', 'finance.bitcoin.createWallet', 'finance.lightning.prepare', 'finance.lightning.execute', 'finance.lightning.reconcile'])
     await assert.rejects(c.invoke(m, {}), { code: 'FORBIDDEN_ORIGIN' }, m);
   c.shutdown();
 });

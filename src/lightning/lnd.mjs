@@ -6,6 +6,9 @@
 //   GET  /v1/channels                 - list channels
 //   POST /v1/invoices                 - create invoice
 //   GET  /v1/invoice/{r_hash_str}     - look up invoice
+//   GET  /v1/payreq/{pay_req}         - decode an invoice with the node's own
+//                                        network and signature checks
+//   GET  /v1/payments                 - list outgoing payments (reconciliation)
 //   POST /v2/router/send              - pay invoice (server-streaming NDJSON;
 //                                        the older /v1/channels/transactions
 //                                        SendPaymentSync is deprecated)
@@ -27,6 +30,9 @@ export function lnd(cfg) {
     createInvoice: ({ valueMsat, memo, expiry }) =>
       p("/v1/invoices", { value_msat: String(valueMsat), memo: memo || "", expiry: expiry ? String(expiry) : undefined }),
     lookupInvoice: (rHashStr) => g(`/v1/invoice/${rHashStr}`),
+    decodePayReq: (paymentRequest) => g(`/v1/payreq/${encodeURIComponent(paymentRequest)}`),
+    listPayments: ({ maxPayments = 500 } = {}) =>
+      g(`/v1/payments?include_incomplete=true&reversed=true&max_payments=${maxPayments}`),
     // timeout_seconds bounds how long LND searches for a route before giving
     // up, which also bounds how long the NDJSON stream stays open.
     payInvoice: ({ paymentRequest, timeoutSeconds = 60, feeLimitSat }) =>
