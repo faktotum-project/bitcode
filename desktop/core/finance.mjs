@@ -16,8 +16,9 @@ import { resolveLiquidNetwork } from '../../src/liquid/network.mjs';
 import { resolveCashuNetwork } from '../../src/cashu/network.mjs';
 import { httpGet } from '../../src/http.mjs';
 import { financeStatus, setFinancePolicy, prepareBitcoin, executeBitcoin, reconcileBitcoin } from '../../src/finance/bitcoin.mjs';
-import { executeProposal, prepareProposal, reconcileProposal } from '../../src/finance/engine.mjs';
+import { executeProposal, prepareProposal, publicProposal, reconcileProposal } from '../../src/finance/engine.mjs';
 import { createRails } from '../../src/finance/rails/index.mjs';
+import { proposalFields } from '../../src/finance/review.mjs';
 import { fail, loadJSON, atomicJSON } from './primitives.mjs';
 
 export const GENESIS = {
@@ -92,8 +93,9 @@ export function createFinance({ home, emit = () => {}, configImpl, saveConfigImp
     const info = await get(`${ctx.mintUrl.replace(/\/$/, '')}/v1/info`);
     const allowed = loadJSON(mintsFile, []).includes(ctx.mintUrl);
     const ln = verified.get('lightning')?.status === 'connected' ? verified.get('lightning') : null;
-    const environment = allowed && ln?.environment === 'test' ? 'test' : 'unknown';
-    return { network: allowed ? 'allow-listed' : 'not allow-listed', environment, mint: { name: info.name, version: info.version, description: info.description, nuts: Object.keys(info.nuts || {}) },
+    const prod = ctx.name === 'mainnet' || info?.network === 'mainnet';
+    const environment = prod ? 'production' : allowed && ln?.environment === 'test' ? 'test' : 'unknown';
+    return { network: prod ? 'mainnet' : allowed ? 'allow-listed' : 'not allow-listed', environment, mint: { name: info.name, version: info.version, description: info.description, nuts: Object.keys(info.nuts || {}) },
       evidence: [{ source: 'mint', value: `${ctx.mintUrl} · ${info.name || ''} ${info.version || ''}` }, { source: 'allowlist', value: allowed ? 'yes' : 'no' },
         { source: 'lightning', value: ln ? `${ln.network} (${ln.environment})` : 'not connected' }] };
   }
@@ -175,9 +177,16 @@ export function createFinance({ home, emit = () => {}, configImpl, saveConfigImp
     return { env, fees, blocks: blocks.slice(0, 6).map(b => ({ height: b.height, txs: b.tx_count, time: b.timestamp * 1000 })), wallet: null };
   }
   async function cashuOverview() {
+    await verify('lightning');
     const env = await verify('cashu'); if (env.status !== 'connected') return { env };
     const ctx = resolveCashuNetwork(config());
-    return { env, mintUrl: ctx.mintUrl, allowList: loadJSON(mintsFile, []), wallet: null };
+    const fin = financeStatus({ root: financeRoot() });
+    const spendBlockers = [...(env.environment === 'test' ? [] : [env.environment === 'production' ? 'production' : 'unverified']), ...(fin.policy ? [] : ['no_policy'])];
+    return {
+      env, mintUrl: ctx.mintUrl, allowList: loadJSON(mintsFile, []), canSpend: !spendBlockers.length, spendBlockers, policy: fin.policy,
+      proposals: fin.proposals.filter(p => p.rail === 'cashu' && p.mintUrl === ctx.mintUrl).slice(-20).reverse().map(p => ({ ...p, fields: proposalFields(p) })),
+      wallet: null,
+    };
   }
   const OVERVIEW = { bitcoin: bitcoinOverview, lightning: lightningOverview, taproot: taprootOverview, liquid: liquidOverview, cashu: cashuOverview };
 
@@ -286,6 +295,43 @@ export function createFinance({ home, emit = () => {}, configImpl, saveConfigImp
     return res;
   }
 
+  // ---- Cashu test operations: same engine, policy, verified test-mint and confirmation rule ----
+  async function requireTestCashu() {
+    await verify('lightning');
+    const env = await verify('cashu');
+    if (env.status !== 'connected') throw fail('ENV_UNVERIFIED', 'Cashu mint not connected');
+    if (env.environment === 'production') throw fail('ENV_READ_ONLY', 'Production is read-only');
+    if (env.environment !== 'test') throw fail('ENV_UNVERIFIED', 'Cashu mint is not verified as a test mint');
+    return env;
+  }
+  async function prepareCashu({ action, amountSats, locktimeSeconds, invoice, maxFeeSats } = {}) {
+    await requireTestCashu();
+    const input = {
+      ...(action ? { action } : {}),
+      ...(amountSats != null && amountSats !== '' ? { amountSats } : {}),
+      ...(locktimeSeconds != null && locktimeSeconds !== '' ? { locktimeSeconds } : {}),
+      ...(invoice != null ? { invoice } : {}),
+      maxFeeSats: maxFeeSats === '' ? null : maxFeeSats,
+    };
+    const p = await prepareProposal(rails.cashu, config(), input, { root: financeRoot() });
+    const card = { ...p, fields: proposalFields(p) };
+    emit('finance', { type: 'proposal', proposal: card });
+    return card;
+  }
+  async function executeCashu({ proposalId, confirmedId }, origin) {
+    if (!/^(ui:\d+)$/.test(origin || '')) throw fail('FORBIDDEN_ORIGIN');
+    if (typeof proposalId !== 'string' || proposalId !== confirmedId) throw fail('APPROVAL_DIGEST_MISMATCH');
+    await requireTestCashu();
+    const res = await executeProposal({ cashu: rails.cashu }, config(), proposalId, { root: financeRoot(), approve: async p => p.id === confirmedId && p.status === 'prepared' });
+    emit('finance', { type: 'proposal', proposal: publicProposal({ id: proposalId, ...res }) });
+    return res;
+  }
+  async function reconcileCashu({ proposalId }) {
+    const res = await reconcileProposal({ cashu: rails.cashu }, config(), proposalId, { root: financeRoot() });
+    emit('finance', { type: 'proposal', proposal: publicProposal(res) });
+    return res;
+  }
+
   return {
     methods: {
       'finance.connections': () => connections(),
@@ -301,10 +347,14 @@ export function createFinance({ home, emit = () => {}, configImpl, saveConfigImp
       'finance.bitcoin.reconcile': p => reconcile(p),
       'finance.lightning.prepare': p => prepareInvoice(p),
       'finance.lightning.execute': (p, origin) => executeInvoice(p, origin),
-      'finance.lightning.reconcile': p => reconcileInvoice(p)
+      'finance.lightning.reconcile': p => reconcileInvoice(p),
+      'finance.cashu.prepare': p => prepareCashu(p),
+      'finance.cashu.execute': (p, origin) => executeCashu(p, origin),
+      'finance.cashu.reconcile': p => reconcileCashu(p)
     },
     human: ['finance.configure', 'finance.cashuAllow', 'finance.bitcoin.createWallet', 'finance.bitcoin.policy', 'finance.bitcoin.prepare', 'finance.bitcoin.execute', 'finance.bitcoin.reconcile',
-      'finance.lightning.prepare', 'finance.lightning.execute', 'finance.lightning.reconcile'],
+      'finance.lightning.prepare', 'finance.lightning.execute', 'finance.lightning.reconcile',
+      'finance.cashu.prepare', 'finance.cashu.execute', 'finance.cashu.reconcile'],
     verified
   };
 }
