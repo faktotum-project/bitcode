@@ -13,6 +13,9 @@
 
 [Website](https://bitcode-agent.vercel.app/) · [Full reference](docs/reference.md) · [Italiano](README.it.md)
 
+
+> **IMPORTANT: Test funds only / mainnet spending disabled pending external security review.** All financial operations run on test networks (signet, testnet, testnet4, Mutinynet, regtest).
+
 bitcode is a coding agent for the terminal that can also work with Bitcoin,
 Lightning and RGB assets. It runs on cloud or fully local models, and it treats
 money differently from code: it works on test networks by default, every

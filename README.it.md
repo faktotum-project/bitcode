@@ -13,6 +13,9 @@
 
 [Sito](https://bitcode-agent.vercel.app/it/) · [Riferimento completo (EN)](docs/reference.md) · [English](README.md)
 
+
+> **IMPORTANTE: Solo fondi di test / spesa su mainnet disattivata in attesa di revisione di sicurezza esterna.** Tutte le operazioni finanziarie funzionano esclusivamente su reti di test.
+
 bitcode è un agente di programmazione per il terminale che sa lavorare anche con
 Bitcoin, Lightning e asset RGB. Funziona con modelli cloud o interamente locali e
 tratta il denaro diversamente dal codice: per impostazione predefinita lavora su
