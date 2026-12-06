@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.0.0] - Unreleased
+
+### Finance & Unified Rails
+- Unified finance engine covering Bitcoin on-chain, Lightning (BOLT11), Cashu (blinded mint tokens), and RGB (assets on Bitcoin UTXOs).
+- Proposal-only agent tool execution requiring explicit human review and approval card execution (bitcode finance execute <id> or Desktop review card).
+- Lightning payment preparation via bitcode finance prepare <invoice> [max-fee-sats] with exact millisatoshi decoding.
+- Cashu send and melt proposal generation on verified test mints with bearer token and proof secret redaction.
+- RGB asset transfer preparation with exact BigInt parsing, UTXO recipient checks, and precision verification.
+- Concurrent financial state locking with append-only audit logging (finance/audit.jsonl).
+
+### Agent Loop & Model Capabilities
+- Upgraded agent loop featuring automatic session compaction with full workspace checkpointing and tool pair preservation.
+- Anthropic prompt caching on system prompts, tool definitions, and conversation breakpoints, with normalized cached token metric tracking and display.
+- Model capability registry tracking context windows, vision support, and caching flags across providers, integrated into bitcode doctor and /models.
+- CLI image mentions (@image.png) and clipboard image paste support across Anthropic, OpenAI Chat, and OpenAI Responses.
+- Guarded opt-in web_search tool strictly disabled when running with --finance or localOnly.
+- Deterministic loop guard detecting consecutive tool call repeats and 2-step alternating cycles (maxRepeatedToolCalls).
+- Financial-state checkpoint exclusion ensuring sensitive state files (finance/state.json, audit logs, locks) never leak into workspace backups.
+
+### CLI & Desktop Ecosystem
+- Secure local Unix attach socket (bitcode attach) with owner-only permissions (0600), keeping human approvals and financial RPCs strictly restricted.
+- Local model evaluation harness (npm run eval:local) and baseline benchmark reporting.
+- Linux package distribution support for Debian/Ubuntu (.deb), RedHat/Fedora (.rpm), and AppImage for amd64 and arm64 architectures.
+- Verified update checker requiring valid cryptographic signature over SHA256SUMS and matching digest with autoInstall: false.
+- Shared code architecture refactoring separating CLI commands, Desktop controller modules, and file tools into clean bounded modules.
+
 ## Unreleased
 
 ### Safety
