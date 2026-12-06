@@ -2,13 +2,37 @@
 // One description of a proposal for every surface that shows it: tool
 // results, the terminal review, and the Desktop confirmation card.
 
+function cashuFields(p) {
+  if (p.action === "melt") {
+    return [
+      ["Action", "melt"],
+      ["Mint", p.mintUrl],
+      ...(p.to ? [["Payee", p.to]] : []),
+      ["Amount", `${p.amountSats} sats`],
+      ["Fee limit", `up to ${p.feeLimitSats} sats`],
+      ["Payment hash", p.paymentHash],
+      ...(p.meltQuoteId ? [["Melt quote", p.meltQuoteId]] : []),
+      ...(p.description ? [["Description", p.description]] : []),
+    ];
+  }
+  return [
+    ["Action", "send"],
+    ["Mint", p.mintUrl],
+    ["Amount", `${p.amountSats} sats`],
+    ["Fee", `${p.feeSats ?? 0} sats`],
+    ...(p.locktimeSeconds != null ? [["Locktime", `${p.locktimeSeconds}s`]] : []),
+  ];
+}
+
 /** @param {any} p @returns {string[][]} */
 export function proposalFields(p) {
   const rail = p.rail || "bitcoin";
   const fields = rail === "lightning"
     ? [["Node", p.wallet], ["Payee", p.to], ["Amount", `${p.amountSats} sats`], ["Fee limit", `up to ${p.feeLimitSats} sats`],
       ["Payment hash", p.paymentHash], ...(p.description ? [["Description", p.description]] : [])]
-    : [["Wallet", p.wallet], ["Recipient", p.to], ["Amount", `${p.amountSats} sats`], ["Fee", `${p.feeSats} sats (${p.feeRate} sat/vB)`]];
+    : rail === "cashu"
+      ? cashuFields(p)
+      : [["Wallet", p.wallet], ["Recipient", p.to], ["Amount", `${p.amountSats} sats`], ["Fee", `${p.feeSats} sats (${p.feeRate} sat/vB)`]];
   return [["Rail", `${rail} · ${p.network}`], ...fields, ["Policy version", String(p.policyVersion)], ["Expires", p.expiresAt], ["Proposal ID", p.id]];
 }
 

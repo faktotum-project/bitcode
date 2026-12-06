@@ -20,9 +20,9 @@ test("the value-moving name list matches the effects declared by built-in tools"
   assert.deepEqual(declared, [...VALUE_MOVING_TOOL_NAMES].sort());
 });
 
-test("wallet_send and ln_invoice_pay only prepare proposals", () => {
+test("wallet_send, ln_invoice_pay, cashu_send and cashu_melt only prepare proposals", () => {
   const tools = builtInFinanceTools();
-  for (const name of ["wallet_send", "ln_invoice_pay"]) {
+  for (const name of ["wallet_send", "ln_invoice_pay", "cashu_send", "cashu_melt"]) {
     const tool = tools.find(t => t.name === name);
     assert.equal(toolEffect(tool), "local-write");
     assert.match(tool.description, /bitcode finance execute/);

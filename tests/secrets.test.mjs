@@ -19,6 +19,15 @@ test("key material is redacted", () => {
   assert.equal(redactSecrets("GH ghp_abcdefghijklmnopqrstuvwxyz0123456789"), "GH [redacted credential]");
   assert.equal(redactSecrets("http://user:hunter2@127.0.0.1:8332/"), "http://[redacted]@127.0.0.1:8332/");
   assert.match(redactSecrets("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----"), /^\[redacted private key\]$/);
+  const cashuV3 = "cashuAeyJ0b2tlbiI6W3sibWludCI6Imh0dHBzOi8vdGVzdG51dC5jYXNodS5zcGFjZSJ9XX0=";
+  const cashuV4 = "cashuBo2F0gaJhaUgAmh8pMl5haXggZXhhbXBsZV9jYm9yX3Rva2VuX3BheWxvYWQ";
+  assert.equal(redactSecrets(`send token: ${cashuV3}`), "send token: [redacted cashu token]");
+  assert.equal(redactSecrets(`cashu:${cashuV4}`), "cashu:[redacted cashu token]");
+  assert.equal(
+    redactSecrets(JSON.stringify({ mint: "https://testnut.cashu.space", proofs: [{ id: "009a1f293253e41e", amount: 8, secret: "my-bearer-proof-secret", C: "02" + "ab".repeat(32) }, { id: "009a1f293253e41e", amount: 4, secret: "secret-without-c" }] })),
+    JSON.stringify({ mint: "https://testnut.cashu.space", proofs: [{ id: "009a1f293253e41e", amount: 8, secret: "[redacted cashu proof secret]", C: "02" + "ab".repeat(32) }, { id: "009a1f293253e41e", amount: 4, secret: "[redacted cashu proof secret]" }] }),
+  );
+  assert.equal(redactSecrets('{"secret":"ordinary-non-proof-value"}'), '{"secret":"ordinary-non-proof-value"}');
 });
 
 test("ordinary output, addresses, transactions and invoices are kept", () => {
@@ -28,6 +37,8 @@ test("ordinary output, addresses, transactions and invoices are kept", () => {
     "txid 4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
     "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn",
     "lntb10u1pjexampleinvoicestring",
+    "cashuA_short",
+    "cashu_decode_token",
     "https://mempool.space/signet/api/tx",
     "const tokens = [\"alpha\", \"beta\"]; // short word list",
   ]) assert.equal(redactSecrets(text), text);

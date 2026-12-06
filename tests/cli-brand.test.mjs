@@ -115,6 +115,10 @@ test('diff gutter, boxes and cards keep their facts and fall back to plain text'
   assert.ok(strip(reviewCard(p, full, 'en')).includes('Nothing is signed until you confirm'));
   const ln = strip(reviewCard({ rail: 'lightning', network: 'signet', wallet: '02aa', to: '03bb', amountSats: 1000, feeLimitSats: 10, paymentHash: 'ab'.repeat(32), expiresAt: '2026-10-05T11:00:00Z', id: 'prop_2' }, full, 'en'));
   for (const fact of ['lightning · signet', '03bb', 'up to 10 sat', 'ab'.repeat(32), 'Nothing is paid until you confirm']) assert.ok(ln.includes(fact), fact);
+  const cashuSend = strip(reviewCard({ rail: 'cashu', action: 'send', network: 'testnet', mintUrl: 'https://testnut.cashu.space', amountSats: 500, feeSats: 0, locktimeSeconds: 60, expiresAt: '2026-10-05T11:00:00Z', id: 'prop_3' }, full, 'en'));
+  for (const fact of ['cashu · testnet', 'https://testnut.cashu.space', '60s', 'Nothing is emitted until you confirm']) assert.ok(cashuSend.includes(fact), fact);
+  const cashuMelt = strip(reviewCard({ rail: 'cashu', action: 'melt', network: 'testnet', mintUrl: 'https://testnut.cashu.space', amountSats: 1000, feeLimitSats: 15, paymentHash: 'cd'.repeat(32), expiresAt: '2026-10-05T11:00:00Z', id: 'prop_4' }, full, 'en'));
+  for (const fact of ['cashu · testnet', 'melt', 'up to 15 sat', 'cd'.repeat(32), 'Nothing is paid until you confirm']) assert.ok(cashuMelt.includes(fact), fact);
   assert.match(strip(financeBox({ policy: { maxPaymentSats: 50000, dailyLimitSats: 200000, maxFeeSats: 2000, minReserveSats: 100000 }, proposals: [] }, full, 'it')), /Massimo per pagamento\s+50\.000 sat/);
   assert.match(strip(financeBox({ policy: null, proposals: [] }, full, 'en')), /No policy yet/);
   assert.match(strip(welcomeSats(loadSats())), /Node.*Script.*Hash.*Merkle/);

@@ -79,13 +79,24 @@ export function reviewCard(p, caps, lang = 'en') {
     ? [kv(it ? 'Nodo' : 'Node', p.wallet), kv(it ? 'Beneficiario' : 'Payee', p.to),
       kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione max' : 'Fee limit', `${it ? 'fino a' : 'up to'} ${n(p.feeLimitSats)} sat`),
       kv('hash', p.paymentHash), ...(p.description ? [kv(it ? 'Descrizione' : 'Description', p.description)] : [])]
-    : [kv(it ? 'Wallet' : 'Wallet', p.wallet), kv(it ? 'Destinatario' : 'Recipient', p.to),
-      kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats)} sat ${t.faint(`· ${p.feeRate} sat/vB`)}`)];
+    : p.rail === 'cashu'
+      ? (p.action === 'melt'
+        ? [kv(it ? 'Azione' : 'Action', 'melt'), kv('Mint', p.mintUrl), ...(p.to ? [kv(it ? 'Beneficiario' : 'Payee', p.to)] : []),
+          kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione max' : 'Fee limit', `${it ? 'fino a' : 'up to'} ${n(p.feeLimitSats)} sat`),
+          kv('hash', p.paymentHash), ...(p.description ? [kv(it ? 'Descrizione' : 'Description', p.description)] : [])]
+        : [kv(it ? 'Azione' : 'Action', 'send'), kv('Mint', p.mintUrl),
+          kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats ?? 0)} sat`),
+          ...(p.locktimeSeconds != null ? [kv('Locktime', `${p.locktimeSeconds}s`)] : [])])
+      : [kv(it ? 'Wallet' : 'Wallet', p.wallet), kv(it ? 'Destinatario' : 'Recipient', p.to),
+        kv(it ? 'Importo' : 'Amount', `${t.bold(n(p.amountSats))} sat`), kv(it ? 'Commissione' : 'Fee', `${n(p.feeSats)} sat ${t.faint(`· ${p.feeRate} sat/vB`)}`)];
+  const note = p.rail === 'lightning' || (p.rail === 'cashu' && p.action === 'melt')
+    ? (it ? 'Niente viene pagato finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is paid until you confirm. No rush: you decide.')
+    : p.rail === 'cashu'
+      ? (it ? 'Niente viene emesso finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is emitted until you confirm. No rush: you decide.')
+      : (it ? 'Niente viene firmato finché non confermi. Nessuna fretta: firmi tu.' : 'Nothing is signed until you confirm. No rush: you sign.');
   return box(`${t.bold(it ? 'Controlla la proposta' : 'Review the proposal')}  ${t.faint(`${p.rail || 'bitcoin'} · ${p.network}`)}`, [
     ...rows, kv(it ? 'Scade' : 'Expires', p.expiresAt), kv('id', p.id),
-    '', t.faint(p.rail === 'lightning'
-      ? (it ? 'Niente viene pagato finché non confermi. Nessuna fretta: decidi tu.' : 'Nothing is paid until you confirm. No rush: you decide.')
-      : (it ? 'Niente viene firmato finché non confermi. Nessuna fretta: firmi tu.' : 'Nothing is signed until you confirm. No rush: you sign.'))
+    '', t.faint(note)
   ], caps, { accent: true });
 }
 

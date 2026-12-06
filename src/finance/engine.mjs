@@ -2,7 +2,8 @@
 import { ACTIVE_STATES, OUTCOME_FIELDS, assertProposal, checkPolicy, openFinanceStore, proposalId, railOf, validatePolicy } from "./store.mjs";
 
 const PROPOSAL_TTL_MS = 15 * 60_000;
-const PRIVATE_FIELDS = new Set(["psbt"]);
+const PRIVATE_FIELDS = new Set(["psbt", "token", "proofs"]);
+const withoutPrivate = obj => Object.fromEntries(Object.entries(obj).filter(([key]) => !PRIVATE_FIELDS.has(key)));
 
 /**
  * A rail adapter turns a validated intent into an approval-bound proposal and
@@ -23,7 +24,7 @@ const PRIVATE_FIELDS = new Set(["psbt"]);
 export class NotExecutedError extends Error {}
 export const notExecuted = err => Object.assign(new NotExecutedError(err.message), { cause: err });
 
-export const publicProposal = proposal => Object.fromEntries(Object.entries(proposal).filter(([key]) => !PRIVATE_FIELDS.has(key)));
+export const publicProposal = proposal => withoutPrivate(proposal);
 
 const OUTCOME_STATES = new Set(["submitted", "confirmed", "failed"]);
 
@@ -123,8 +124,9 @@ export async function executeProposal(rails, config, id, { approve, root = proce
   const record = (patch, type) => store.update((state, audit) => {
     const p = assertProposal(state, id, "executing");
     const fields = outcomeFields(patch);
-    Object.assign(p, fields);
-    audit(type, id, fields);
+    const safe = withoutPrivate(fields);
+    Object.assign(p, safe);
+    audit(type, id, safe);
   });
   let outcome;
   try {
@@ -141,11 +143,12 @@ export async function executeProposal(rails, config, id, { approve, root = proce
     throw new Error(`payment outcome unknown${reference ? ` for ${reference}` : ""}; reconcile before any new payment (${err.message})`);
   }
   const fields = outcomeFields(outcome);
+  const safe = withoutPrivate(fields);
   store.update((state, audit) => {
     const p = assertProposal(state, id, "executing");
-    Object.assign(p, fields);
+    Object.assign(p, safe);
     p.status = outcome.status;
-    audit(outcome.status, id, fields);
+    audit(outcome.status, id, safe);
   });
   return { status: outcome.status, id, rail: adapter.rail, ...fields };
 }
@@ -166,12 +169,13 @@ export async function reconcileProposal(rails, config, id, { root = process.cwd(
   if (p.network !== ctx.network) throw new Error("proposal network mismatch");
   const outcome = await adapter.reconcile(ctx, p);
   const fields = outcomeFields(outcome);
+  const safe = withoutPrivate(fields);
   return store.update((state, audit) => {
     const current = state.proposals.find(x => x.id === id);
     if (!current || adapter.reference(current) !== adapter.reference(p)) throw new Error("proposal changed during reconciliation");
-    Object.assign(current, fields);
+    Object.assign(current, safe);
     current.status = outcome.status;
-    audit("reconciled", id, { status: current.status, ...fields });
+    audit("reconciled", id, { status: current.status, ...safe });
     return { id, rail: adapter.rail, reference: adapter.reference(current), status: current.status, ...fields };
   });
 }

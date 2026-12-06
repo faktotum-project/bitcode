@@ -12,7 +12,7 @@ const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_MS = 25;
 // Execution outcome fields change after preparation; every other field is
 // bound to the approval through the proposal id.
-export const OUTCOME_FIELDS = Object.freeze(new Set(["txid", "sendStartedAt", "feePaidSats", "preimage", "failureReason"]));
+export const OUTCOME_FIELDS = Object.freeze(new Set(["txid", "sendStartedAt", "feePaidSats", "preimage", "failureReason", "token", "tokenHash"]));
 const UNHASHED_FIELDS = new Set(["id", "status", ...OUTCOME_FIELDS]);
 
 const integer = (value, label) => {

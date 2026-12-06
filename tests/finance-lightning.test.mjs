@@ -98,5 +98,5 @@ test("rails are chosen by the payment target", () => {
   assert.equal(isBolt11(invoice()), true);
   assert.equal(isBolt11("lightning:" + invoice()), true);
   assert.equal(isBolt11("tb1qexampleaddress"), false);
-  assert.deepEqual(Object.keys(createRails()), ["bitcoin", "lightning"]);
+  assert.deepEqual(Object.keys(createRails()), ["bitcoin", "lightning", "cashu"]);
 });

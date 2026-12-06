@@ -14,7 +14,7 @@ export const TOOL_EFFECTS = Object.freeze(["read", "local-write", "node-state", 
 // session cannot probe which wallet tools exist. tests/tool-effects.test.mjs
 // checks this list against the effects the tool definitions declare.
 export const VALUE_MOVING_TOOL_NAMES = Object.freeze(new Set([
-  "btc_broadcast", "taproot_asset_send", "cashu_melt", "cashu_send", "cashu_pay_request", "cj_wallet_drain",
+  "btc_broadcast", "taproot_asset_send", "cashu_pay_request", "cj_wallet_drain",
 ]));
 
 /** @param {any} tool @returns {"read" | "local-write" | "node-state" | "value-moving"} */

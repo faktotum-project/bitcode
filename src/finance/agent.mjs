@@ -38,5 +38,25 @@ export function financeAgentTools(config, root = process.cwd(), rails = createRa
     }, required: ["invoice"], additionalProperties: false },
     run: ({ invoice, max_fee_sats }) => prepareProposal(rails.lightning, config, { invoice, maxFeeSats: max_fee_sats }, { root }),
   });
+  if (config.cashu) tools.push(
+    {
+      name: "finance_prepare_cashu_send", mutating: true,
+      description: "Prepare a proposal to emit Cashu ecash tokens from the test mint under deterministic limits. Returns a proposal ID for separate human review; emits no token.",
+      parameters: { type: "object", properties: {
+        amount_sats: { type: "integer", minimum: 1 },
+        locktime_seconds: { type: "integer", minimum: 1 },
+      }, required: ["amount_sats"], additionalProperties: false },
+      run: ({ amount_sats, locktime_seconds }) => prepareProposal(rails.cashu, config, { action: "send", amountSats: amount_sats, locktimeSeconds: locktime_seconds }, { root }),
+    },
+    {
+      name: "finance_prepare_cashu_melt", mutating: true,
+      description: "Prepare a proposal to pay a BOLT11 invoice by melting Cashu tokens at the test mint, with a fee maximum. Returns a proposal ID for separate human review; cannot pay.",
+      parameters: { type: "object", properties: {
+        invoice: { type: "string", minLength: 1 },
+        max_fee_sats: { type: "integer", minimum: 0 },
+      }, required: ["invoice"], additionalProperties: false },
+      run: ({ invoice, max_fee_sats }) => prepareProposal(rails.cashu, config, { action: "melt", invoice, maxFeeSats: max_fee_sats }, { root }),
+    },
+  );
   return tools;
 }

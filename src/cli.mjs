@@ -445,11 +445,21 @@ async function financeCommand(args, config, opts) {
   if (sub === "prepare") {
     const rails = createRails();
     const [target, ...rest] = values;
+    if (target === "cashu") {
+      const [action, arg, opt] = rest;
+      if (action === "send" && rest.length >= 2 && rest.length <= 3) {
+        return printData(await prepareProposal(rails.cashu, config, { action: "send", amountSats: arg, locktimeSeconds: opt }), opts);
+      }
+      if (action === "melt" && rest.length >= 2 && rest.length <= 3) {
+        return printData(await prepareProposal(rails.cashu, config, { action: "melt", invoice: arg.replace(/^lightning:/i, ""), maxFeeSats: opt }), opts);
+      }
+      throw new Error("usage: bitcode finance prepare cashu send <amount-sats> [locktime-seconds] | cashu melt <bolt11-invoice> [max-fee-sats]");
+    }
     if (isBolt11(target)) {
       if (rest.length > 1) throw new Error("usage: bitcode finance prepare <bolt11-invoice> [max-fee-sats]");
       return printData(await prepareProposal(rails.lightning, config, { invoice: target.replace(/^lightning:/i, ""), maxFeeSats: rest[0] }), opts);
     }
-    if (values.length < 2 || values.length > 3) throw new Error("usage: bitcode finance prepare <address> <amount-sats> [fee-rate-sat/vB] | <bolt11-invoice> [max-fee-sats]");
+    if (values.length < 2 || values.length > 3) throw new Error("usage: bitcode finance prepare <address> <amount-sats> [fee-rate-sat/vB] | <bolt11-invoice> [max-fee-sats] | cashu <send|melt> ...");
     return printData(await prepareProposal(rails.bitcoin, config, { to: values[0], amountSats: values[1], feeRate: values[2] }), opts);
   }
   if (sub === "execute") {
@@ -475,7 +485,7 @@ async function financeCommand(args, config, opts) {
     if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance recover requires an interactive terminal and a proposal id");
     const proposal = financeStatus().proposals.find(p => p.id === values[0]);
     if (!proposal || proposal.status !== "executing") throw new Error("proposal is not in executing state");
-    out(`Interrupted ${proposal.rail} proposal ${proposal.id}\nReference: ${proposal.txid || (proposal.sendStartedAt && proposal.paymentHash) || "none recorded"}`);
+    out(`Interrupted ${proposal.rail} proposal ${proposal.id}\nReference: ${proposal.txid || (proposal.sendStartedAt && (proposal.meltQuoteId || proposal.paymentHash || proposal.tokenHash || proposal.id)) || "none recorded"}`);
     if ((await question("Type the full proposal ID to recover its state: ")).trim() !== proposal.id) return out("cancelled");
     return printData(recoverProposal(createRails(), proposal.id), opts);
   }

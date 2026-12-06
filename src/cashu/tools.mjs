@@ -5,11 +5,15 @@
 import { resolveCashuNetwork } from "./network.mjs";
 import { cashuWallet } from "./wallet.mjs";
 import { cashuMint } from "./mint.mjs";
+import { prepareProposal } from "../finance/engine.mjs";
+import { createCashuRail } from "../finance/rails/cashu.mjs";
+import { proposalText } from "../finance/review.mjs";
 
-export function cashuTools(config) {
+export function cashuTools(config, { root = process.cwd(), walletImpl, mintImpl } = {}) {
   const ctx = resolveCashuNetwork(config);
-  const w = cashuWallet(ctx);
+  const w = walletImpl || cashuWallet(ctx);
   const m = cashuMint(ctx);
+  const rail = createCashuRail({ walletImpl, mintImpl });
 
   return [
     {
@@ -51,35 +55,34 @@ export function cashuTools(config) {
     {
       name: "cashu_melt",
       mutating: true,
-      effect: "value-moving",
-      description: "Pay a BOLT11 Lightning invoice by melting (spending) ecash tokens from the wallet. Irreversible — confirm amount and destination first.",
+      description: "Prepare a proposal to pay a BOLT11 Lightning invoice by melting ecash tokens from the Cashu wallet (test networks only). It validates the invoice and reserves the amount plus fee limit under the spending policy, but melts and pays nothing: a person reviews and pays it with `bitcode finance execute <id>`. max_fee_sats overrides the default fee limit.",
       parameters: {
         type: "object",
-        properties: { invoice: { type: "string", description: "BOLT11 Lightning invoice to pay." } },
+        properties: {
+          invoice: { type: "string", description: "BOLT11 Lightning invoice to pay." },
+          max_fee_sats: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Optional maximum fee reserve in satoshis." },
+        },
         required: ["invoice"],
+        additionalProperties: false,
       },
-      run: async ({ invoice }) => {
-        const r = await w.melt(invoice);
-        return `melt result at ${ctx.mintUrl}\n${r}`;
-      },
+      run: async ({ invoice, max_fee_sats }) =>
+        proposalText(await prepareProposal(rail, config, { action: "melt", invoice, maxFeeSats: max_fee_sats }, { root })),
     },
     {
       name: "cashu_send",
       mutating: true,
-      effect: "value-moving",
-      description: "Send ecash tokens as a token string (to be transferred out-of-band to the recipient). Amount in sats. Optional locktime_seconds locks the token until that many seconds from now.",
+      description: "Prepare a proposal to emit ecash tokens from the Cashu wallet (test networks only). It reserves the balance and budget under the spending policy, but emits no token: a person reviews and executes it with `bitcode finance execute <id>`. amount in satoshis; optional locktime_seconds locks the token until that many seconds from now.",
       parameters: {
         type: "object",
         properties: {
           amount: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Amount in satoshis to send." },
-          locktime_seconds: { type: "number", description: "Optional locktime in seconds from now." },
+          locktime_seconds: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Optional locktime in seconds from now." },
         },
         required: ["amount"],
+        additionalProperties: false,
       },
-      run: async ({ amount, locktime_seconds }) => {
-        const r = await w.send(amount, locktime_seconds);
-        return `send ${amount} sats from ${ctx.mintUrl}\n${r}`;
-      },
+      run: async ({ amount, locktime_seconds }) =>
+        proposalText(await prepareProposal(rail, config, { action: "send", amountSats: amount, locktimeSeconds: locktime_seconds }, { root })),
     },
     {
       name: "cashu_receive",

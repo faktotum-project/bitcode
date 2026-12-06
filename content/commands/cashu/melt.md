@@ -1,6 +1,6 @@
 ---
-description: Pay an invoice using Cashu
+description: Prepare a Cashu melt proposal to pay an invoice
 ---
-Decode the Lightning invoice, inspect the balance and mint, and obtain explicit approval for the network, amount, destination and fee limits before cashu_melt. Do not retry an uncertain payment.
+Decode the Lightning invoice, inspect the balance and mint, and state the network, amount, destination, payment hash and fee limit you will ask for. Then call cashu_melt to prepare the proposal. It pays nothing: give me the proposal ID and remind me to review and pay it with `bitcode finance execute <id>`. Do not retry an uncertain payment.
 
 $ARGUMENTS
