@@ -7,7 +7,7 @@
 import { runShell, processToolsFor } from "./processes.mjs";
 import { shellEnvPolicy } from "./child-env.mjs";
 import { nodeTools } from "./node/tools.mjs";
-import { workspaceTools } from "./workspace-tools.mjs";
+import { workspaceTools, webSearchTool } from "./workspace-tools.mjs";
 import { resolveLightning } from "./lightning/network.mjs";
 import { readFile, writeFile, mkdir, readdir, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -487,7 +487,7 @@ function subagentTool({ modelRef, agents, system, realTools }) {
 // a local `waved` daemon, which is inherently async. They're wired in by
 // loadExtensions() in cli.mjs (same async stage as plugins/config.mcp) and
 // land in `registeredTools()` before this function runs.
-export function buildTools(config = {}, { modelRef, agents = [], system = "", lightning = resolveLightning(config), skills, plan, profile = "bitcoin", workspaceRoot = process.cwd(), sandbox = false } = {}) {
+export function buildTools(config = {}, { modelRef, agents = [], system = "", lightning = resolveLightning(config), skills, plan, profile = "bitcoin", workspaceRoot = process.cwd(), sandbox = false, finance = false, localOnly = false, webSearch, fetchImpl } = {}) {
   const root = projectRoot(workspaceRoot);
   // The RGB profile is a wallet assistant, not a coding agent: it sees only the
   // configured RGB node's MCP tools, so a small local model cannot pick the
@@ -495,10 +495,19 @@ export function buildTools(config = {}, { modelRef, agents = [], system = "", li
   // on the node (issuing, invoicing, spending) takes the payment gate, so
   // one-shot automation cannot approve it implicitly.
   if (profile === "rgb") return rgbTools(registeredTools(), config, { root });
+  const webSearchBlocked = Boolean(
+    finance === true ||
+    config?.finance === true ||
+    localOnly === true ||
+    config?.localOnly === true,
+  );
+  const webSearchRequested = webSearch === true || (webSearch !== false && config?.webSearch?.enabled === true);
+  const webSearchEnabled = !webSearchBlocked && webSearchRequested;
   const base = [
     ...genericTools(root, { workspaceRoot: root, sandbox, envPolicy: shellEnvPolicy(config) }),
     ...processToolsFor({ workspaceRoot: root, sandbox, envPolicy: shellEnvPolicy(config) }),
     ...workspaceTools({ skills, plan, workspaceRoot: root }),
+    ...(webSearchEnabled ? [webSearchTool({ fetchImpl, searchUrl: config?.webSearch?.url, timeoutMs: config?.webSearch?.timeoutMs, enabled: true })] : []),
     ...nodeTools(),
     ...registeredTools().filter(tool => !tool.profile || tool.profile === profile),
   ];
@@ -507,7 +516,8 @@ export function buildTools(config = {}, { modelRef, agents = [], system = "", li
     ...(lightning ? lightningTools(lightning, { root }) : []), ...cashuTools(config, { root }), ...coinjoinTools(config),
   );
   // Dedup by name, last wins — a registered tool may override a built-in.
-  const realTools = [...new Map(base.map((t) => [t.name, t])).values()];
+  const realTools = [...new Map(base.map((t) => [t.name, t])).values()]
+    .filter(t => !(webSearchBlocked && t.name === "web_search"));
   if (!modelRef) return realTools;
   return [...realTools.filter(t => t.name !== "subagent"), subagentTool({ modelRef, agents, system, realTools })];
 }
