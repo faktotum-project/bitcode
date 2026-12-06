@@ -5,6 +5,7 @@ import { wavedBinPath, wavecliBinPath } from "./wavelength/daemon.mjs";
 import { bubblewrapStatus } from "./permissions.mjs";
 import { resolveModel } from "./config.mjs";
 import { isLocalProvider } from "./local-models.mjs";
+import { recommendLocalModel } from "./local-evals.mjs";
 import { formatModelCapabilities, modelCapabilities } from "./model-catalog.mjs";
 
 export function executable(command) {
@@ -22,8 +23,24 @@ export function dependencyReport(config = {}) {
   ];
 }
 
+// Hardware-tiered local model recommendation for `bitcode doctor`.
+export function localRecommendationReport({ ramGb, vramGb, installedModels, evalResults } = {}) {
+  const rec = recommendLocalModel({ ramGb, vramGb, installedModels, evalResults });
+  return {
+    tier: rec.tier,
+    ramGb: rec.ramGb,
+    vramGb: rec.vramGb,
+    recommended: rec.recommended,
+    candidates: rec.candidates,
+    summary: rec.recommended
+      ? `${rec.recommended.spec} (${rec.recommended.tier}, ${rec.recommended.fit})`
+      : `none fitting (${rec.tier})`,
+  };
+}
+
 // Active model context window and capabilities for `bitcode doctor`.
-export function modelReport(config = {}, { cliModel, liveMeta } = {}) {
+export function modelReport(config = {}, { cliModel, liveMeta, ramGb, vramGb, installedModels } = {}) {
+  const localRecommendation = localRecommendationReport({ ramGb, vramGb, installedModels });
   try {
     const target = resolveModel({ cliModel, config });
     const capabilities = modelCapabilities(target.providerName, target.model, { provider: target.provider, liveMeta });
@@ -38,6 +55,7 @@ export function modelReport(config = {}, { cliModel, liveMeta } = {}) {
       maxOutputTokens: capabilities.maxOutputTokens,
       capabilities,
       summary: formatModelCapabilities(capabilities),
+      localRecommendation,
     };
   } catch (err) {
     const spec = cliModel || process.env.BITCODE_MODEL || config.model || null;
@@ -49,6 +67,7 @@ export function modelReport(config = {}, { cliModel, liveMeta } = {}) {
       maxOutputTokens: null,
       capabilities: null,
       summary: "",
+      localRecommendation,
     };
   }
 }

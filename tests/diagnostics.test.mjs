@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dependencyReport, modelReport, sandboxReport } from "../src/diagnostics.mjs";
+import { dependencyReport, localRecommendationReport, modelReport, sandboxReport } from "../src/diagnostics.mjs";
+import { doctorLines } from "../src/commands/doctor.mjs";
 
 test("modelReport resolves active model context window and capabilities", () => {
   const prior = process.env.BITCODE_MODEL;
@@ -46,4 +47,13 @@ test("dependencyReport and sandboxReport return structured diagnostics", () => {
   assert.ok(deps.some((d) => d.name === "git"));
   const sandbox = sandboxReport();
   assert.equal(typeof sandbox.available, "boolean");
+});
+
+test("localRecommendationReport and doctorLines surface hardware recommendations", () => {
+  const rec = localRecommendationReport({ ramGb: 16, vramGb: 8, installedModels: ["ollama/qwen3:8b"] });
+  assert.equal(rec.tier, "16GB");
+  assert.equal(rec.recommended.spec, "ollama/qwen3:8b");
+  assert.match(rec.summary, /ollama\/qwen3:8b/);
+  const lines = doctorLines({}, { toolCount: 5, localRecommendation: rec });
+  assert.ok(lines.some((line) => line.includes("local rec") && line.includes("ollama/qwen3:8b")));
 });

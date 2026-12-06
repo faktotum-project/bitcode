@@ -34,7 +34,8 @@
     "test:site:browser": "node site/scripts/browser-check.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test:coverage": "node scripts/coverage.mjs",
-    "check:version": "node scripts/version.mjs --check"
+    "check:version": "node scripts/version.mjs --check",
+    "eval:local": "node scripts/evals/local-models.mjs"
   },
   "license": "MIT",
   "dependencies": {

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { pickModel } from "../src/cli-pickers.mjs";
 
 test("pickModel walks provider then model, and Esc on models returns to providers", async () => {
@@ -53,4 +54,47 @@ test("pickModel attaches compact capability tags to model hints", async () => {
   assert.equal(def.hint, "default · 200k ctx · tools · img · reason · cache");
   assert.equal(c35.hint, "200k ctx · tools · img · cache");
   assert.equal(c35.capabilities.contextWindow, 200_000);
+});
+
+test("pickModel marks hardware-recommended local models in hints", async (t) => {
+  const server = http.createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/api/tags") {
+      return res.end(JSON.stringify({ models: [{ name: "qwen3:8b" }, { name: "llama3.2:3b" }] }));
+    }
+    res.end(JSON.stringify({ data: [] }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const config = {
+    providers: {
+      ollama: {
+        api: "openai",
+        local: true,
+        discovery: "ollama",
+        baseURL: `http://127.0.0.1:${server.address().port}/v1`,
+      },
+    },
+  };
+  let seenItems = [];
+  const ui = {
+    toast() {},
+    ask: async () => "",
+    async select({ items }) {
+      const list = await items;
+      if (list.some((i) => i.value === "ollama")) return list.find((i) => i.value === "ollama");
+      seenItems = list;
+      return list.find((i) => i.value === "qwen3:8b");
+    },
+  };
+  const spec = await pickModel({ ui, config, activeSpec: "ollama/llama3.2:3b", lang: "en", hardware: { ramGb: 16, vramGb: 8 } });
+  assert.equal(spec, "ollama/qwen3:8b");
+  const recommendedItem = seenItems.find((i) => i.value === "qwen3:8b");
+  const otherItem = seenItems.find((i) => i.value === "llama3.2:3b");
+  assert.match(recommendedItem.hint, /recommended for this hardware/);
+  assert.equal(recommendedItem.recommended, true);
+  assert.doesNotMatch(otherItem.hint, /recommended for this hardware/);
 });

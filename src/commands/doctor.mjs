@@ -1,6 +1,6 @@
 import { resolveNetwork } from "../bitcoin/network.mjs";
 import { allProviders, configPath, resolveModel, saveConfig } from "../config.mjs";
-import { dependencyReport, modelReport, sandboxReport } from "../diagnostics.mjs";
+import { dependencyReport, localRecommendationReport, modelReport, sandboxReport } from "../diagnostics.mjs";
 import { bestLocalModel, localInventory, runtimeProvider } from "../local-inventory.mjs";
 import { describeLocalModel, isLocalProvider, localSetupHint } from "../local-models.mjs";
 import { mcpTools } from "../mcp.mjs";
@@ -45,6 +45,11 @@ export function machineLine({ ram, gpus, cpus }) {
 // model, plus models on disk that no server is serving yet.
 export async function localSections(config) {
   const inv = await localInventory(config);
+  const ramGb = Math.round((inv.machine.ram.total / GIB) * 10) / 10;
+  const vramGb = Math.round((Math.max(0, ...inv.machine.gpus.filter((g) => !g.unified).map((g) => g.vram)) / GIB) * 10) / 10;
+  const installedModels = inv.servers.flatMap((s) => s.models.map((m) => ({ provider: s.name, id: m.id, size: m.size })));
+  const rec = localRecommendationReport({ ramGb, vramGb, installedModels });
+  const recSpec = rec.recommended?.installed ? rec.recommended.spec : null;
   // Ollama is always shown (with setup help); other servers only when they
   // answer or the user configured them explicitly.
   const sections = inv.servers.filter((s) => s.running || s.name === "ollama" || config.providers?.[s.name]).map((s) => ({
@@ -53,10 +58,11 @@ export async function localSections(config) {
     entries: s.models.map((m) => ({
       spec: m.spec,
       addProvider: s.configured ? null : s.name,
-      line: `${t.body(m.spec)}  ${FIT[m.fit]?.() || ""}  ${t.faint([gib(m.size), describeLocalModel({ ...m, size: 0 })].filter(Boolean).join(" · "))}`,
+      recommended: m.spec === recSpec,
+      line: `${t.body(m.spec)}  ${FIT[m.fit]?.() || ""}${m.spec === recSpec ? `  ${t.ok("recommended")}` : ""}  ${t.faint([gib(m.size), describeLocalModel({ ...m, size: 0 })].filter(Boolean).join(" · "))}`,
     })),
   }));
-  return { machine: inv.machine, sections, idle: inv.idle };
+  return { machine: inv.machine, sections, idle: inv.idle, recommendation: rec };
 }
 
 export function idleLines(idle) {
@@ -92,7 +98,7 @@ export async function loadExtensions(config, profile = "code") {
 }
 
 // Render the /doctor and `bitcode doctor` diagnostic report as lines.
-export function doctorLines(config, { toolCount, plugins = [], mcpServers = [] } = {}) {
+export function doctorLines(config, { toolCount, plugins = [], mcpServers = [], localRecommendation } = {}) {
   const lines = [];
   lines.push(t.label("bitcode doctor"));
   lines.push(`  version   ${t.body(VERSION)}`);
@@ -101,6 +107,10 @@ export function doctorLines(config, { toolCount, plugins = [], mcpServers = [] }
   lines.push(`  config    ${t.faint(configPath())}`);
   const activeModel = modelReport(config);
   if (activeModel.ok) lines.push(`  model     ${t.body(activeModel.spec)} ${t.faint(`(${activeModel.summary})`)}`);
+  const rec = localRecommendation ?? activeModel.localRecommendation ?? localRecommendationReport();
+  if (rec?.recommended) {
+    lines.push(`  local rec ${t.body(rec.recommended.spec)} ${t.faint(`(${rec.tier} · ${rec.recommended.fit} · ${rec.recommended.reason})`)}`);
+  }
   lines.push(t.label("Providers"));
   for (const { line } of providerRows(config)) lines.push("  " + line);
   lines.push(t.label("Tools"));
