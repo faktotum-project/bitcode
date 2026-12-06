@@ -7,7 +7,7 @@
 
 **Not your code, not your Sats.**
 
-[![CI](https://github.com/faktotum-project/bitcode/actions/workflows/ci.yml/badge.svg)](https://github.com/faktotum-project/bitcode/actions/workflows/ci.yml)
+[![CI](https://github.com/bc1edi/bitcode/actions/workflows/ci.yml/badge.svg)](https://github.com/bc1edi/bitcode/actions/workflows/ci.yml)
 [![Licenza: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 22+](https://img.shields.io/badge/node-22%2B-339933)
 
@@ -28,7 +28,7 @@ stesso agente in un ambiente di lavoro completo.
 ## Avvio rapido
 
 ```bash
-git clone https://github.com/faktotum-project/bitcode.git && cd bitcode
+git clone https://github.com/bc1edi/bitcode.git && cd bitcode
 npm ci --ignore-scripts
 node bitcode.mjs login                       # scegli un provider e inserisci la chiave API
 node bitcode.mjs                             # sessione interattiva

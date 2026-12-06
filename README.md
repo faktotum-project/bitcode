@@ -7,7 +7,7 @@
 
 **Not your code, not your Sats.**
 
-[![CI](https://github.com/faktotum-project/bitcode/actions/workflows/ci.yml/badge.svg)](https://github.com/faktotum-project/bitcode/actions/workflows/ci.yml)
+[![CI](https://github.com/bc1edi/bitcode/actions/workflows/ci.yml/badge.svg)](https://github.com/bc1edi/bitcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 22+](https://img.shields.io/badge/node-22%2B-339933)
 
@@ -27,7 +27,7 @@ not by the prompt. A Linux desktop app ships the same agent in a full workspace.
 ## Quick start
 
 ```bash
-git clone https://github.com/faktotum-project/bitcode.git && cd bitcode
+git clone https://github.com/bc1edi/bitcode.git && cd bitcode
 npm ci --ignore-scripts
 node bitcode.mjs login                       # choose a provider and enter your API key
 node bitcode.mjs                             # interactive session
