@@ -8,8 +8,10 @@ import { callModel } from '../../src/providers.mjs';
 import { loadConfig } from '../../src/config.mjs';
 import { loadSats } from '../../src/sats.mjs';
 import { closeMcpConnections } from '../../src/mcp.mjs';
+import { VERSION } from '../../src/version.mjs';
 import { Redactor, Semaphore, atomicJSON, fail, loadJSON } from './primitives.mjs';
 import { attachSocketPath, startAttachServer } from './attach.mjs';
+import { checkForUpdate, verifyReleaseArtifact } from './updater.mjs';
 import { createNodes } from './nodes.mjs';
 import { createFinance } from './finance.mjs';
 import { createRgb } from './rgb.mjs';
@@ -30,7 +32,7 @@ export function createController({
   home, appDir, agents = [], emit = () => {}, sandbox = { available: false }, spawnWorker,
   callModelImpl = callModel, config: configOverride, inventoryHome, financeFetch, githubFetch = fetch,
   transcribeFetch = fetch, modelsFetch = fetch, rgbFetch, rgbMcpTools, rgbWdkAccount, rgbHome, rgbKaleido,
-  secrets = { get: () => undefined }, now = Date.now,
+  releasePublicKeyPem, secrets = { get: () => undefined }, now = Date.now,
 } = {}) {
   const listeners = new Set();
   const dispatch = (channel, payload) => {
@@ -87,10 +89,17 @@ export function createController({
   const runsArea = createRuns(ctx); Object.assign(ctx, runsArea);
   const projectsArea = createProjects(ctx);
 
-  const human = ['node.execute', ...finance.human, ...HUMAN_METHODS];
+  const human = ['node.execute', 'updater.verify', ...finance.human, ...HUMAN_METHODS];
   const methods = {
     ...nodes.methods,
     ...finance.methods,
+    'updater.check': params => checkForUpdate({
+      currentVersion: VERSION, repo: params.repo, arch: params.arch || process.arch,
+      format: params.format || 'deb', fetchImpl: githubFetch, publicKeyPem: params.publicKeyPem || releasePublicKeyPem,
+    }),
+    'updater.verify': params => verifyReleaseArtifact({
+      ...params, publicKeyPem: params.publicKeyPem || releasePublicKeyPem,
+    }),
     'rgb.overview': () => rgb.overview(),
     'rgb.nodes': () => rgb.nodes(),
     'rgb.fix': params => rgb.fix(params),
