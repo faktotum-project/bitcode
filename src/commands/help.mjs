@@ -73,6 +73,7 @@ Usage:
   bitcode config                     print the config file path
   bitcode doctor                     print a diagnostics report
   bitcode desktop                    open the bitcode desktop app, if installed
+  bitcode attach [list|<session-id>] attach to an active desktop session
   bitcode wallet seed                reveal the wallet's mnemonic (human only)
   bitcode wallet import              restore a wallet from a recovery phrase (human only)
   bitcode finance status             show protected signet/testnet proposals

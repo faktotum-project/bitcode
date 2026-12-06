@@ -9,11 +9,12 @@ import { loadConfig } from '../../src/config.mjs';
 import { loadSats } from '../../src/sats.mjs';
 import { closeMcpConnections } from '../../src/mcp.mjs';
 import { Redactor, Semaphore, atomicJSON, fail, loadJSON } from './primitives.mjs';
+import { attachSocketPath, startAttachServer } from './attach.mjs';
 import { createNodes } from './nodes.mjs';
 import { createFinance } from './finance.mjs';
 import { createRgb } from './rgb.mjs';
 import {
-  BUILTIN_COMMANDS, BURN_WORD, DEFAULT_SETTINGS, HUMAN, HUMAN_METHODS,
+  ATTACH_METHODS, BUILTIN_COMMANDS, BURN_WORD, DEFAULT_SETTINGS, HUMAN, HUMAN_METHODS,
   MODES, PROFILES, REMOTE_METHODS, fileVersion, projectIdFor,
 } from './controller/constants.mjs';
 import { createApprovalsArea } from './controller/approvals.mjs';
@@ -31,7 +32,15 @@ export function createController({
   transcribeFetch = fetch, modelsFetch = fetch, rgbFetch, rgbMcpTools, rgbWdkAccount, rgbHome, rgbKaleido,
   secrets = { get: () => undefined }, now = Date.now,
 } = {}) {
-  const nodes = createNodes({ home, emit });
+  const listeners = new Set();
+  const dispatch = (channel, payload) => {
+    emit(channel, payload);
+    for (const fn of listeners) {
+      try { fn(channel, payload); } catch {}
+    }
+  };
+  const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+  const nodes = createNodes({ home, emit: dispatch });
   const dir = path.join(home, 'desktop');
   const sats = loadSats(appDir && existsSync(path.join(appDir, 'sats')) ? { directory: path.join(appDir, 'sats') } : {});
   const files = {
@@ -61,13 +70,13 @@ export function createController({
   const session = id => sessions.get(id) || (() => { throw fail('NOT_FOUND', 'Unknown session'); })();
   const run = id => runs.get(id) || (() => { throw fail('NOT_FOUND', 'Unknown run'); })();
   const lockFor = root => { if (!projectLocks.has(root)) projectLocks.set(root, new Semaphore(1)); return projectLocks.get(root); };
-  const sessionEvent = (sessionId, type, data) => emit('session', { sessionId, type, data });
+  const sessionEvent = (sessionId, type, data) => dispatch('session', { sessionId, type, data });
 
-  const rgb = createRgb({ config, fetchImpl: rgbFetch, mcpToolsImpl: rgbMcpTools, wdkAccountImpl: rgbWdkAccount, kaleidoHome: rgbHome, kaleidoBin: rgbKaleido, financeRoot: path.join(home, 'desktop'), emit });
-  const finance = createFinance({ home, emit, configImpl: configOverride ? () => configOverride : undefined, saveConfigImpl: configOverride ? () => {} : undefined, fetchImpl: financeFetch, rgb });
+  const rgb = createRgb({ config, fetchImpl: rgbFetch, mcpToolsImpl: rgbMcpTools, wdkAccountImpl: rgbWdkAccount, kaleidoHome: rgbHome, kaleidoBin: rgbKaleido, financeRoot: path.join(home, 'desktop'), emit: dispatch });
+  const finance = createFinance({ home, emit: dispatch, configImpl: configOverride ? () => configOverride : undefined, saveConfigImpl: configOverride ? () => {} : undefined, fetchImpl: financeFetch, rgb });
 
   const ctx = {
-    home, appDir, dir, files, agents, emit, sandbox, spawnWorker, callModelImpl, configOverride, inventoryHome,
+    home, appDir, dir, files, agents, emit: dispatch, sandbox, spawnWorker, callModelImpl, configOverride, inventoryHome,
     githubFetch, transcribeFetch, modelsFetch, secrets, now, sats, nodes, rgb, finance,
     settings, projects, sessions, worktrees, runs, leases, projectLocks, policies, queue, local, redactor,
     config, saveMeta, log, project, session, run, lockFor, sessionEvent,
@@ -99,9 +108,12 @@ export function createController({
   async function invoke(method, params = {}, origin) {
     const fn = methods[method];
     if (!fn) throw fail('NOT_FOUND', `Unknown method ${method}`);
-    if (origin === 'remote') {
-      if (!REMOTE_METHODS.has(method)) throw fail('FORBIDDEN_ORIGIN');
-      if (String(params?.text || '').trim().startsWith('/')) throw fail('FORBIDDEN_ORIGIN', 'Commands are not available from LAN access');
+    if (origin === 'remote' || origin === 'attach') {
+      const allowed = origin === 'remote' ? REMOTE_METHODS : ATTACH_METHODS;
+      if (!allowed.has(method)) throw fail('FORBIDDEN_ORIGIN');
+      if (method === 'chat.submit' && String(params?.text || '').trim().startsWith('/')) {
+        throw fail('FORBIDDEN_ORIGIN', `Commands are not available from ${origin === 'remote' ? 'LAN access' : 'attach'}`);
+      }
     } else if (human.includes(method) && !HUMAN.test(origin || '')) throw fail('FORBIDDEN_ORIGIN');
     if (params === null || typeof params !== 'object' || Array.isArray(params)) throw fail('INVALID_PARAMS');
     if (JSON.stringify(params).length > ({ 'buffer.save': 16, 'audio.transcribe': 12 }[method] || 1) * 1024 * 1024) {
@@ -116,14 +128,33 @@ export function createController({
   const timer = setInterval(ctx.prune, 3600_000); timer.unref?.();
   const scheduleTimer = setInterval(ctx.tickSchedules, 30_000); scheduleTimer.unref?.();
 
+  let attachHandle = null, attachStarting = null;
+  const startAttach = async (opts = {}) => {
+    if (attachHandle) return attachHandle;
+    if (attachStarting) return attachStarting;
+    attachStarting = startAttachServer({ home, invoke, subscribe, now, ...opts })
+      .then(handle => { attachHandle = handle; return handle; })
+      .finally(() => { attachStarting = null; });
+    return attachStarting;
+  };
+  const stopAttach = async () => {
+    if (attachStarting) await attachStarting.catch(() => {});
+    const handle = attachHandle;
+    attachHandle = null;
+    if (handle) await handle.close();
+  };
+
   return {
     invoke,
     redactor,
+    attachPath: attachSocketPath(home),
+    startAttach,
+    stopAttach,
     activeRuns: () => [...runs.values()].filter(r => !r.endedAt).map(ctx.publicRun),
     settings: () => ({ ...settings }),
     pending: () => ctx.approvals.list(),
     shutdown() {
-      clearInterval(timer); clearInterval(scheduleTimer); ctx.approvals.close(); closeMcpConnections().catch(() => {});
+      clearInterval(timer); clearInterval(scheduleTimer); ctx.approvals.close(); stopAttach().catch(() => {}); closeMcpConnections().catch(() => {});
       for (const r of runs.values()) if (!r.endedAt) { r.aborter.abort(); r.worker?.stop(); ctx.setState(r, 'interrupted', { error: 'app_exit' }); }
     },
   };

@@ -5,6 +5,7 @@ import { agentLimits, systemPrompt } from "./agent.mjs";
 import { loadAgents } from "./agents.mjs";
 import { resolveNetwork } from "./bitcoin/network.mjs";
 import { closeCashuDaemons } from "./cashu/mint.mjs";
+import { attachCommand } from "./commands/attach.mjs";
 import { doctorLines, loadExtensions, printModels, resolveFallbacks, startupModel } from "./commands/doctor.mjs";
 import { financeCommand, runFinanceOneShot, walletCommand } from "./commands/finance.mjs";
 import { SLASH_COMMANDS, cliHelp, helpText } from "./commands/help.mjs";
@@ -63,7 +64,7 @@ export function parseArgs(argv) {
     else if (a === "-m" || a === "--model") opts.model = value(++i, a);
     else if (a === "-p" || a === "--print") { opts.print = true; opts.prompt = value(++i, a); }
     else if (a.startsWith("-")) throw new Error(`unknown option: ${a}`);
-    else if (!opts.command && !opts.prompt && !positionals.length && ["models", "config", "doctor", "desktop", "wallet", "finance", "tools", "commands", "skills", "mcp", "provider", "login", "session"].includes(a)) {
+    else if (!opts.command && !opts.prompt && !positionals.length && ["models", "config", "doctor", "desktop", "attach", "wallet", "finance", "tools", "commands", "skills", "mcp", "provider", "login", "session"].includes(a)) {
       opts.command = a;
       if (a === "wallet") opts.walletSub = argv[++i];
     } else positionals.push(a);
@@ -114,6 +115,7 @@ export async function main(argv) {
   }
   if (opts.command === "wallet") return walletCommand(opts.walletSub, config);
   if (opts.command === "desktop") { const r = launchDesktop(); return opts.json ? printData(r, opts) : out(`bitcode: desktop started (${r.executable})`); }
+  if (opts.command === "attach") return attachCommand(opts.commandArgs || [], config, opts);
   if (opts.command === "finance") return financeCommand(opts.commandArgs || [], config, opts);
   if (opts.command === "commands") return printData(loadCommands().map(({ name, description }) => ({ name, description })), opts);
   if (opts.command === "skills") return printData(loadSkills(), opts);

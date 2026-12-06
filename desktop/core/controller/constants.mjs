@@ -19,6 +19,8 @@ export const PROFILES = ['code', 'rgb'];
 export const HUMAN = /^(ui:\d+|tray)$/;
 // LAN access may only send plain chat messages; approvals and every other human-only action stay on the desktop.
 export const REMOTE_METHODS = new Set(['chat.submit']);
+// CLI attach may inspect sessions and forward plain chat prompts; human-only approvals and financial operations stay on the desktop.
+export const ATTACH_METHODS = new Set(['chat.submit', 'session.list', 'session.open']);
 // Slash commands available in the desktop chat. `run` = handled here, `ui` =
 // handled by the renderer (panels, pickers), `cli` = CLI-only for now and
 // listed so the catalogue matches the project, never silently dropped.

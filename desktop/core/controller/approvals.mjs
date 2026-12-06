@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isExcludedCheckpointPath } from '../../../src/checkpoint.mjs';
 import { isReadOnlyCommand } from '../../../src/permissions.mjs';
 import { Approvals, atomicJSON, fail, hash, loadJSON, workspacePath } from '../primitives.mjs';
 import { unifiedDiff } from '../diff.mjs';
@@ -48,6 +49,7 @@ export function createApprovalsArea(ctx) {
   const checkpointDir = path.join(dir, 'checkpoints');
   const checkpointFile = runId => path.join(checkpointDir, `${runId}.json`);
   function checkpointBefore(r, rel, before) {
+    if (isExcludedCheckpointPath(rel, r.root, ctx.home)) return;
     r.checkpoint ||= { runId: r.runId, sessionId: r.sessionId, projectId: r.projectId, root: r.root, prompt: redactor.text(r.prompt.slice(0, 160)), at: now(), files: {}, bytes: 0, complete: true };
     if (rel in r.checkpoint.files) return;
     const size = before === null ? 0 : Buffer.byteLength(before);
@@ -60,6 +62,7 @@ export function createApprovalsArea(ctx) {
     }
   }
   function checkpointAfter(r, rel) {
+    if (isExcludedCheckpointPath(rel, r.root, ctx.home)) return;
     const c = r.checkpoint; if (!c?.files[rel]) return;
     c.files[rel].after = fileVersion(path.join(c.root, rel)); c.at = now();
     mkdirSync(checkpointDir, { recursive: true, mode: 0o700 });
@@ -72,11 +75,14 @@ export function createApprovalsArea(ctx) {
     return c;
   };
   const checkpointView = c => {
-    const files = Object.entries(c.files).map(([rel, f]) => ({
-      path: rel, op: f.before === null ? 'create' : 'modify',
-      revertible: f.before !== undefined && !c.reverted,
-      changedSince: fileVersion(path.join(c.root, rel)) !== f.after,
-    }));
+    const files = Object.entries(c.files || {}).map(([rel, f]) => {
+      const excluded = isExcludedCheckpointPath(rel, c.root, ctx.home);
+      return {
+        path: rel, op: f.before === null ? 'create' : 'modify',
+        revertible: f.before !== undefined && !c.reverted && !excluded,
+        changedSince: excluded ? false : fileVersion(path.join(c.root, rel)) !== f.after,
+      };
+    });
     return { runId: c.runId, sessionId: c.sessionId, prompt: c.prompt, at: c.at, reverted: !!c.reverted, complete: c.complete, files };
   };
 
@@ -206,9 +212,13 @@ export function createApprovalsArea(ctx) {
     'run.revert': ({ runId }) => {
       const c = loadCheckpoint(runId); if (c.reverted) throw fail('INVALID_PARAMS', 'Already reverted');
       if ([...runs.values()].some(r => r.projectId === c.projectId && !r.endedAt)) throw fail('BUSY', 'Wait for the active runs in this project');
+      if (Object.keys(c.files || {}).some(rel => isExcludedCheckpointPath(rel, c.root, ctx.home))) {
+        throw fail('PATH_DENIED', 'Refusing to revert excluded financial or secret paths');
+      }
       const view = checkpointView(c), conflicts = view.files.filter(f => f.changedSince || !f.revertible).map(f => f.path);
       if (conflicts.length) throw fail('REVERT_CONFLICT', `Changed after this turn or too large to restore: ${conflicts.join(', ')}`);
       for (const [rel, f] of Object.entries(c.files)) {
+        if (isExcludedCheckpointPath(rel, c.root, ctx.home)) continue;
         const file = workspacePath(c.root, rel, { write: true });
         if (f.before === null) rmSync(file, { force: true }); else writeFileSync(file, f.before);
         emit('file', { projectId: c.projectId, root: c.root, path: rel, version: fileVersion(file), by: 'user' });

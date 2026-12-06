@@ -188,6 +188,76 @@ test('timeline reverts the file writes of a turn, refusing when a file changed a
   } finally { c.shutdown(); }
 });
 
+test('timeline snapshot and revert never touch .bitcode, secret dirs, finance state, or workspace BITCODE_HOME', async () => {
+  const { c, home, root, workers } = setup();
+  const previous = process.env.BITCODE_HOME;
+  const localHome = path.join(root, 'local-bitcode-home');
+  process.env.BITCODE_HOME = localHome;
+  const crypto = await import('node:crypto'); const h = t => crypto.createHash('sha256').update(t).digest('hex');
+  try {
+    const { s } = await sessionIn(c, root);
+    for (const [rel, content] of [
+      ['keep.txt', 'old\n'],
+      ['.bitcode/finance/state.json', '{"policyVersion":1,"spent":0}\n'],
+      ['.bitcode/wallet.json', '{"seed":"orig"}\n'],
+      ['finance/state.json', '{"policyVersion":1,"spent":0}\n'],
+      ['finance/audit.jsonl', '{"type":"init"}\n'],
+      ['finance/lock', 'lock-1\n'],
+      ['.ssh/id_rsa', 'ssh-1\n'],
+      ['local-bitcode-home/finance/state.json', '{"policyVersion":1,"spent":0}\n'],
+      ['local-bitcode-home/wallet.signet.json', '{"seed":"bh-1"}\n'],
+    ]) {
+      const f = path.join(root, rel);
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, content);
+    }
+
+    await c.invoke('chat.submit', { sessionId: s.sessionId, text: 'edit' }, 'ui:1');
+    await until(() => workers.length === 1);
+    for (const denied of ['.bitcode/finance/state.json', 'finance/state.json', 'finance/audit.jsonl', 'finance/lock', '.ssh/id_rsa', 'local-bitcode-home/finance/state.json', 'local-bitcode-home/wallet.signet.json']) {
+      const res = await workers[0].request('mutation.acquire', { tool: 'write_file', args: { path: denied, content: 'pwn' }, baseVersion: null });
+      assert.equal(res.errorCode, 'PATH_DENIED', denied);
+    }
+    const lease = await workers[0].request('mutation.acquire', { tool: 'write_file', args: { path: 'keep.txt', content: 'new\n' }, baseVersion: h('old\n') });
+    writeFileSync(path.join(root, 'keep.txt'), 'new\n');
+    await workers[0].request('mutation.release', { leaseId: lease.result.leaseId });
+    workers[0].onMessage({ type: 'done', answer: 'ok' }); await until(() => c.activeRuns().length === 0);
+
+    // Advance financial state independently; reverting the code turn must leave it untouched.
+    writeFileSync(path.join(root, '.bitcode/finance/state.json'), '{"policyVersion":2,"spent":500}\n');
+    writeFileSync(path.join(root, 'finance/state.json'), '{"policyVersion":2,"spent":500}\n');
+    writeFileSync(path.join(root, 'local-bitcode-home/finance/state.json'), '{"policyVersion":2,"spent":900}\n');
+    writeFileSync(path.join(root, 'local-bitcode-home/wallet.signet.json'), '{"seed":"bh-2"}\n');
+
+    const [turn] = await c.invoke('session.timeline', { sessionId: s.sessionId });
+    assert.deepEqual(turn.files.map(f => f.path), ['keep.txt']);
+    await c.invoke('run.revert', { runId: turn.runId }, 'ui:1');
+    assert.equal(readFileSync(path.join(root, 'keep.txt'), 'utf8'), 'old\n');
+    assert.equal(readFileSync(path.join(root, '.bitcode/finance/state.json'), 'utf8'), '{"policyVersion":2,"spent":500}\n');
+    assert.equal(readFileSync(path.join(root, 'finance/state.json'), 'utf8'), '{"policyVersion":2,"spent":500}\n');
+    assert.equal(readFileSync(path.join(root, 'local-bitcode-home/finance/state.json'), 'utf8'), '{"policyVersion":2,"spent":900}\n');
+    assert.equal(readFileSync(path.join(root, 'local-bitcode-home/wallet.signet.json'), 'utf8'), '{"seed":"bh-2"}\n');
+
+    // Even if a checkpoint file on disk references an excluded financial path, run.revert refuses before modifying anything.
+    const craftedId = crypto.randomUUID();
+    const cpDir = path.join(home, 'desktop', 'checkpoints');
+    mkdirSync(cpDir, { recursive: true });
+    writeFileSync(path.join(cpDir, `${craftedId}.json`), JSON.stringify({
+      runId: craftedId, sessionId: s.sessionId, projectId: s.projectId, root, prompt: 'crafted', at: Date.now(),
+      files: {
+        'keep.txt': { before: 'tampered\n', after: h('old\n') },
+        'finance/state.json': { before: '{"policyVersion":1,"spent":0}\n', after: h('{"policyVersion":2,"spent":500}\n') },
+      },
+    }));
+    await assert.rejects(c.invoke('run.revert', { runId: craftedId }, 'ui:1'), { code: 'PATH_DENIED' });
+    assert.equal(readFileSync(path.join(root, 'keep.txt'), 'utf8'), 'old\n');
+    assert.equal(readFileSync(path.join(root, 'finance/state.json'), 'utf8'), '{"policyVersion":2,"spent":500}\n');
+  } finally {
+    c.shutdown();
+    if (previous === undefined) delete process.env.BITCODE_HOME; else process.env.BITCODE_HOME = previous;
+  }
+});
+
 test('the agent todo list is display-only, redacted, bounded and kept on the chat', async () => {
   const { c, root, workers, events } = setup();
   try {

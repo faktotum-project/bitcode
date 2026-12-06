@@ -446,6 +446,7 @@ app.whenReady().then(() => {
   if (process.argv.includes('--quake')) toggleQuake(); else if (process.argv.includes('--mini-chat')) openMiniChat();
   applyShortcuts();
   syncLan().catch(() => {});
+  controller.startAttach().catch(() => {});
 });
 app.on('window-all-closed', () => { /* stay alive in the tray; quit is explicit */ });
 // Electron turns SIGTERM, SIGINT and SIGHUP into this event. A nested app.quit()
