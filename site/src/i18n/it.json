@@ -267,7 +267,7 @@
   "text.267": "Copia i comandi di installazione",
   "text.268": "Copia",
   "text.269": "# Ottieni il sorgente",
-  "text.270": "git clone https://github.com/faktotum-project/bitcode.git\ncd bitcode",
+  "text.270": "git clone https://github.com/bc1edi/bitcode.git\ncd bitcode",
   "text.271": "# Installa senza compilare i wallet opzionali",
   "text.272": "npm ci --ignore-scripts",
   "text.273": "# Controlla l’ambiente e configura un provider",

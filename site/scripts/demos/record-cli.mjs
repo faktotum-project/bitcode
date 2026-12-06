@@ -38,7 +38,7 @@ await save('installation', {
   note: 'CLI walkthrough · waits shortened',
   provenance: 'Clone and cd are instructional command animations. npm ci, doctor and --version output were captured from the current working-tree snapshot in a temporary directory. No remote clone is claimed. --ignore-scripts skips optional wallet builds.',
   segments: [
-    { command: 'git clone https://github.com/faktotum-project/bitcode.git', caption: 'Get the source. Node.js 22+, Git and Bash are required.', instructional: true },
+    { command: 'git clone https://github.com/bc1edi/bitcode.git', caption: 'Get the source. Node.js 22+, Git and Bash are required.', instructional: true },
     { command: 'cd bitcode', caption: 'Enter the project directory.', instructional: true },
     { command: 'npm ci --ignore-scripts --no-audit --no-fund', caption: 'Install the core agent. Optional wallet builds are skipped.', capture: install },
     { command: 'node bitcode.mjs doctor', caption: 'Check providers, tools and optional dependencies.', capture: doctor, hold: 3 },
