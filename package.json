@@ -13,6 +13,7 @@
     "desktop": "npm --prefix desktop start",
     "build:desktop": "npm --prefix desktop run build",
     "dist:desktop": "npm --prefix desktop run dist",
+    "dist:desktop:all": "npm --prefix desktop run dist:linux",
     "test:desktop": "npm --prefix desktop test",
     "start": "node bitcode.mjs",
     "test": "node --test --test-timeout=30000 tests/*.test.mjs",

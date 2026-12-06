@@ -17,6 +17,9 @@
     "start": "npm run build && electron .",
     "pack": "npm run build && electron-builder --linux dir",
     "dist": "npm run build && electron-builder --linux deb",
+    "dist:rpm": "npm run build && electron-builder --linux rpm",
+    "dist:appimage": "npm run build && electron-builder --linux AppImage",
+    "dist:linux": "npm run build && electron-builder --linux deb rpm AppImage",
     "test": "node --test tests/*.test.mjs"
   },
   "build": {
@@ -32,7 +35,9 @@
     ],
     "linux": {
       "target": [
-        "deb"
+        "deb",
+        "rpm",
+        "AppImage"
       ],
       "category": "Development",
       "icon": "dist/icons",
@@ -57,6 +62,26 @@
         "git",
         "libsecret-1-0"
       ]
+    },
+    "rpm": {
+      "afterInstall": "packaging/linux/after-install.sh",
+      "afterRemove": "packaging/linux/after-remove.sh",
+      "packageName": "bitcode-desktop",
+      "depends": [
+        "gtk3",
+        "nss",
+        "libXScrnSaver",
+        "alsa-lib",
+        "mesa-libgbm",
+        "bubblewrap",
+        "git",
+        "libsecret"
+      ]
+    },
+    "appImage": {
+      "category": "Development",
+      "synopsis": "bitcode desktop workspace for coding and Bitcoin",
+      "artifactName": "${name}-${version}-${arch}.${ext}"
     },
     "electronDist": "node_modules/electron/dist"
   },

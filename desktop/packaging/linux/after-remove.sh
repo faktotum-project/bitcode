@@ -1,9 +1,9 @@
 #!/bin/bash
-# Debian postrm for bitcode. On upgrade the new postinst re-registers the links
-# and the AppArmor profile, so cleanup runs only on a real removal.
+# Debian postrm / RPM postun for bitcode. On upgrade the new postinst re-registers
+# the links and the AppArmor profile, so cleanup runs only on a real removal.
 
 case "$1" in
-    remove|purge)
+    0|remove|purge)
         if type update-alternatives >/dev/null 2>&1; then
             update-alternatives --remove '${executable}' '/opt/${sanitizedProductName}/${executable}' || true
             update-alternatives --remove bitcode '/opt/${sanitizedProductName}/resources/app/dist/bin/bitcode' 2>/dev/null || true
