@@ -6,7 +6,7 @@ import { createReadStream, statSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './primitives.mjs';
 
-export const DEFAULT_REPO = 'faktotum-project/bitcode';
+export const DEFAULT_REPO = 'bc1edi/bitcode';
 const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA256_LINE_RE = /^([a-fA-F0-9]{64})\s+\*?(.+)$/;
 const SIGNATURE_ASSETS = ['SHA256SUMS.sig', 'SHA256SUMS.ed25519', 'SHA256SUMS.pem', 'SHA256SUMS.asc'];

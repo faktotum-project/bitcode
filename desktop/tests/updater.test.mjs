@@ -37,7 +37,7 @@ function makeMockReleaseFetch({ tag = 'v1.0.0', assets = [], files = {} } = {}) 
         status: 200,
         json: async () => ({
           tag_name: tag,
-          html_url: `https://github.com/faktotum-project/bitcode/releases/tag/${tag}`,
+          html_url: `https://github.com/bc1edi/bitcode/releases/tag/${tag}`,
           published_at: '2026-12-06T12:00:00Z',
           body: 'Release notes',
           assets,
@@ -164,7 +164,7 @@ test('checkForUpdate verifies signed SHA256SUMS, selects format/arch, and never 
   const checksumsText = `${debHash}  ${debName}\n${rpmHash}  ${rpmName}\n${appImageHash}  ${appImageName}\n`;
   const signature = signEd25519Base64(checksumsText, privateKey);
 
-  const base = 'https://github.com/faktotum-project/bitcode/releases/download/v1.0.0';
+  const base = 'https://github.com/bc1edi/bitcode/releases/download/v1.0.0';
   const assets = [
     { name: debName, browser_download_url: `${base}/${debName}`, size: 1000 },
     { name: rpmName, browser_download_url: `${base}/${rpmName}`, size: 2000 },
@@ -204,7 +204,7 @@ test('checkForUpdate rejects missing/bad signatures and refuses same-version or 
   const { publicKey, privateKey } = makeEd25519Keys();
   const debName = 'bitcode-desktop_1.0.0_amd64.deb';
   const checksumsText = `${'a'.repeat(64)}  ${debName}\n`;
-  const base = 'https://github.com/faktotum-project/bitcode/releases/download/v1.0.0';
+  const base = 'https://github.com/bc1edi/bitcode/releases/download/v1.0.0';
 
   const same = makeMockReleaseFetch({ tag: 'v1.0.0', assets: [] });
   const sameRes = await checkForUpdate({ currentVersion: '1.0.0', fetchImpl: same.fetchImpl, publicKeyPem: publicKey });

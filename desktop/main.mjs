@@ -259,7 +259,7 @@ async function quit() {
 function shutdown() { try { globalShortcut.unregisterAll(); } catch {} lan.server?.close().catch(() => {}); quitting = true; saveGeometry(); keepAwake(false); controller?.shutdown(); for (const t of ptys.values()) t.kill(); }
 
 // Update check (plan 7A): one request to the public release feed, only on demand; installing stays a human apt step.
-const RELEASES = 'https://api.github.com/repos/faktotum-project/bitcode/releases/latest';
+const RELEASES = 'https://api.github.com/repos/bc1edi/bitcode/releases/latest';
 const versionParts = v => String(v).replace(/^v/, '').split(/[.-]/).slice(0, 3).map(n => Number.parseInt(n, 10) || 0);
 const newerThan = (a, b) => { const x = versionParts(a), y = versionParts(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 async function checkForUpdate() {
