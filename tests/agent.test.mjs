@@ -2,6 +2,8 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { runAgent, agentLimits } from "../src/agent.mjs";
+import { compactContext, estimateContextTokens } from "../src/context.mjs";
+import { createEventBus, createRunContext } from "../src/runtime/events.mjs";
 import { bitcoinTools, assertReadOnlyRpc } from '../src/bitcoin/tools.mjs';
 
 // A mock OpenAI-compatible SSE endpoint; each test sets `script(res)` to decide
@@ -203,4 +205,241 @@ test("bitcoin_rpc forwards read-only methods and refuses wallet, send and contro
   assert.equal(assertReadOnlyRpc("GetBlockchainInfo"), "getblockchaininfo");
   for (const method of ["sendtoaddress", "sendrawtransaction", "dumpprivkey", "walletpassphrase", "importdescriptors", "stop", "setban", "generatetoaddress", "listunspent", undefined])
     await assert.rejects(async () => tool.run({ method }), /only allows read-only methods/);
+});
+
+test("auto-compaction checkpoints full transcript first, preserves reference and tool pairs, and notifies hooks/bus", async () => {
+  const messages = [
+    { role: "user", content: "turn 1 " + "a".repeat(240) },
+    { role: "assistant", content: "", toolCalls: [{ id: "tc0", name: "read", args: { p: 1 } }] },
+    { role: "tool", toolCallId: "tc0", name: "read", content: "old result " + "b".repeat(240) },
+    { role: "user", content: "turn 2" },
+    { role: "assistant", content: "", toolCalls: [{ id: "tc1a", name: "read", args: { p: 2 } }, { id: "tc1b", name: "read", args: { p: 3 } }] },
+    { role: "tool", toolCallId: "tc1a", name: "read", content: "recent 1a" },
+    { role: "tool", toolCallId: "tc1b", name: "read", content: "recent 1b" },
+    { role: "user", content: "turn 3" },
+  ];
+  const ref = messages;
+  const tail = structuredClone(messages.slice(3));
+  const bus = createEventBus();
+  const context = createRunContext({ bus });
+  const trace = [];
+  const checkpoints = [];
+  const compacts = [];
+  const cloudFallback = { provider: { api: "anthropic", baseURL: "https://api.anthropic.com" }, model: "claude-sonnet-4-6", apiKey: "sk" };
+
+  const out = await runAgent({
+    target: { provider: { api: "openai", baseURL: "http://127.0.0.1:11434/v1" }, model: "local-m", apiKey: null },
+    fallbacks: [cloudFallback],
+    messages,
+    system: "sys",
+    tools: [],
+    context,
+    limits: agentLimits({ agent: { autoCompactAt: 150 } }),
+    hooks: {
+      onCheckpoint: (msgs) => {
+        trace.push(`checkpoint:${msgs.length}`);
+        checkpoints.push(structuredClone(msgs));
+      },
+      onCompact: (info) => {
+        trace.push(`compact:${info.beforeCount}->${info.afterCount}`);
+        compacts.push(info);
+      },
+    },
+    callModelImpl: async ({ model, tools, messages: reqMsgs }) => {
+      if (tools.length === 0 && reqMsgs.length === 1 && String(reqMsgs[0].content).startsWith("[")) {
+        trace.push(`compactModel:${model}`);
+        assert.equal(model, "local-m");
+        return { text: "summarized turn 1" };
+      }
+      trace.push(`mainModel:${model}`);
+      assert.match(reqMsgs[0].content, /^Earlier conversation summary \(reference only\):\nsummarized turn 1$/);
+      return { text: "final answer" };
+    },
+  });
+
+  assert.equal(out, "final answer");
+  assert.strictEqual(messages, ref);
+  assert.deepEqual(trace.slice(0, 4), ["checkpoint:8", "compactModel:local-m", "compact:8->6", "mainModel:local-m"]);
+  assert.equal(checkpoints[0].length, 8);
+  assert.equal(checkpoints[0][0].content.startsWith("turn 1 "), true);
+  assert.deepEqual(messages.slice(1, 6), tail);
+  assert.equal(compacts.length, 1);
+  assert.ok(compacts[0].afterTokens < compacts[0].beforeTokens);
+  const busCompacted = bus.replay(0).find((e) => e.type === "context.compacted");
+  assert.deepEqual(busCompacted.data, compacts[0]);
+});
+
+test("auto-compaction handles contextWindow ratio, usage-driven single-turn loops, and autoCompact:false", async () => {
+  const configured = agentLimits({ agent: { autoCompactAt: 8000, contextWindow: 16000, compactRatio: 0.75, keepTurns: 3, autoCompact: false, localOnly: true } });
+  assert.equal(configured.autoCompactAt, 8000);
+  assert.equal(configured.contextWindow, 16000);
+  assert.equal(configured.compactRatio, 0.75);
+  assert.equal(configured.keepTurns, 3);
+  assert.equal(configured.autoCompact, false);
+  assert.equal(configured.localOnly, true);
+
+  let compactedCount = 0;
+  const disabledMsgs = [{ role: "user", content: "1 " + "x".repeat(200) }, { role: "assistant", content: "a1" }, { role: "user", content: "2" }, { role: "assistant", content: "a2" }, { role: "user", content: "3" }];
+  await runAgent({
+    target: target(),
+    messages: disabledMsgs,
+    tools: [],
+    limits: { contextWindow: 50, compactRatio: 0.5, autoCompact: false },
+    hooks: { onCompact: () => compactedCount++ },
+    callModelImpl: async () => ({ text: "ok" }),
+  });
+  assert.equal(compactedCount, 0);
+
+  // Single user turn running 4 tool steps with Anthropic cached usage exceeding contextWindow * compactRatio (500 * 0.6 = 300).
+  let step = 0;
+  const singleTurnMsgs = [{ role: "user", content: "audit everything" }];
+  const anthropicTarget = { provider: { api: "anthropic", baseURL: "http://127.0.0.1:1/v1" }, model: "claude", apiKey: "k" };
+  const readTool = { name: "read", effect: "read", parameters: {}, run: () => "ok" };
+  const res = await runAgent({
+    target: anthropicTarget,
+    messages: singleTurnMsgs,
+    tools: [readTool],
+    limits: { contextWindow: 500, compactRatio: 0.6, keepTurns: 2 },
+    hooks: { onCompact: () => compactedCount++ },
+    callModelImpl: async ({ tools }) => {
+      if (tools.length === 0) return { text: "single-turn summary" };
+      step++;
+      if (step <= 3) {
+        return {
+          toolCalls: [{ id: `c${step}`, name: "read", args: {} }],
+          usage: { input_tokens: 40, output_tokens: 10, cache_read_tokens: step === 3 ? 350 : 50, cache_write_tokens: 20 },
+        };
+      }
+      return { text: "done", usage: { input_tokens: 20, output_tokens: 5, cache_read_tokens: 100 } };
+    },
+  });
+  assert.equal(res, "done");
+  assert.equal(compactedCount, 1);
+  assert.match(singleTurnMsgs[0].content, /single-turn summary/);
+  // Last two tool call/result pairs (c2 and c3) stay paired and intact.
+  const assistantIds = singleTurnMsgs.filter((m) => m.role === "assistant" && m.toolCalls?.length).flatMap((m) => m.toolCalls.map((tc) => tc.id));
+  const toolIds = singleTurnMsgs.filter((m) => m.role === "tool").map((m) => m.toolCallId);
+  assert.deepEqual(assistantIds, ["c2", "c3"]);
+  assert.deepEqual(toolIds, ["c2", "c3"]);
+});
+
+test("compaction enforces local-only target constraint and rejects invalid summary outputs", async () => {
+  assert.equal(estimateContextTokens([], "", []), 0);
+  const cloudTarget = { provider: { api: "anthropic", baseURL: "https://api.anthropic.com" }, model: "claude", apiKey: "sk" };
+  const msgs = [
+    { role: "user", content: "u1 " + "x".repeat(120) }, { role: "assistant", content: "a1" },
+    { role: "user", content: "u2" }, { role: "assistant", content: "a2" }, { role: "user", content: "u3" },
+  ];
+  await assert.rejects(
+    runAgent({
+      target: cloudTarget,
+      messages: msgs,
+      tools: [],
+      limits: { autoCompactAt: 50, localOnly: true },
+      callModelImpl: async () => ({ text: "should not reach" }),
+    }),
+    /local-only/,
+  );
+
+  // Never split a tool pair even if an anomalous user message sits inside a tool call/result span.
+  const spanMsgs = [
+    { role: "user", content: "u1" },
+    { role: "assistant", content: "", toolCalls: [{ id: "tc1", name: "r", args: {} }] },
+    { role: "user", content: "u2" },
+    { role: "tool", toolCallId: "tc1", name: "r", content: "res1" },
+    { role: "user", content: "u3" },
+  ];
+  const ok = await compactContext({ messages: spanMsgs, target: target(), keepTurns: 2, callModelImpl: async () => ({ text: "sum" }) });
+  assert.equal(ok, true);
+  assert.equal(spanMsgs[1].role, "assistant");
+  assert.equal(spanMsgs[3].role, "tool");
+
+  await assert.rejects(
+    compactContext({ messages: [{ role: "user", content: "1" }, { role: "user", content: "2" }, { role: "user", content: "3" }], target: target(), callModelImpl: async () => ({ text: " ", toolCalls: [{ id: "x", name: "y", args: {} }] }) }),
+    /did not return a text summary/,
+  );
+});
+
+test("concurrent reads overlap up to maxParallelTools, preserve call order, and isolate mutating barriers", async () => {
+  const delays = { r0: 35, r1: 5, r2: 25, r3: 20, r4: 5 };
+  let active = 0, maxActive = 0;
+  const finishOrder = [];
+  const readTools = Object.keys(delays).map((name) => ({
+    name,
+    effect: "read",
+    parameters: {},
+    run: async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, delays[name]));
+      finishOrder.push(name);
+      active--;
+      return `result:${name}`;
+    },
+  }));
+  const orderMsgs = [{ role: "user", content: "go" }];
+  let round = 0;
+  await runAgent({
+    target: target(),
+    messages: orderMsgs,
+    tools: readTools,
+    limits: { maxParallelTools: 3 },
+    callModelImpl: async () => (++round === 1
+      ? { toolCalls: Object.keys(delays).map((name, i) => ({ id: `id_${i}`, name, args: {} })) }
+      : { text: "done" }),
+  });
+  assert.equal(maxActive, 3);
+  assert.notDeepEqual(finishOrder, ["r0", "r1", "r2", "r3", "r4"]);
+  const toolMessages = orderMsgs.filter((m) => m.role === "tool");
+  assert.deepEqual(toolMessages.map((m) => m.content), ["result:r0", "result:r1", "result:r2", "result:r3", "result:r4"]);
+
+  // Strict sequential barrier proof across local-write, node-state, and value-moving tools.
+  const timeline = [];
+  let runningCount = 0;
+  const makeTool = (name, effect, ms) => ({
+    name,
+    effect,
+    parameters: {},
+    run: async () => {
+      runningCount++;
+      if (effect !== "read") assert.equal(runningCount, 1, `${effect} must execute alone`);
+      timeline.push(`start:${name}`);
+      await new Promise((r) => setTimeout(r, ms));
+      timeline.push(`end:${name}`);
+      runningCount--;
+      return `ok:${name}`;
+    },
+  });
+  const barrierTools = [
+    makeTool("read_a", "read", 25),
+    makeTool("read_b", "read", 10),
+    makeTool("write_local", "local-write", 15),
+    makeTool("read_c", "read", 15),
+    makeTool("mint_invoice", "node-state", 15),
+    makeTool("read_d", "read", 15),
+    makeTool("send_pay", "value-moving", 15),
+    makeTool("read_e", "read", 10),
+  ];
+  const barrierMsgs = [{ role: "user", content: "sequence" }];
+  let turn = 0;
+  await runAgent({
+    target: target(),
+    messages: barrierMsgs,
+    tools: barrierTools,
+    hooks: { approve: () => true },
+    callModelImpl: async () => (++turn === 1
+      ? { toolCalls: barrierTools.map((tl, i) => ({ id: `b_${i}`, name: tl.name, args: {} })) }
+      : { text: "all done" }),
+  });
+  assert.ok(timeline.indexOf("start:read_b") < timeline.indexOf("end:read_a"));
+  assert.ok(timeline.indexOf("end:read_a") < timeline.indexOf("start:write_local"));
+  assert.ok(timeline.indexOf("end:write_local") < timeline.indexOf("start:read_c"));
+  assert.ok(timeline.indexOf("end:read_c") < timeline.indexOf("start:mint_invoice"));
+  assert.ok(timeline.indexOf("end:mint_invoice") < timeline.indexOf("start:read_d"));
+  assert.ok(timeline.indexOf("end:read_d") < timeline.indexOf("start:send_pay"));
+  assert.ok(timeline.indexOf("end:send_pay") < timeline.indexOf("start:read_e"));
+  assert.deepEqual(
+    barrierMsgs.filter((m) => m.role === "tool").map((m) => m.name),
+    barrierTools.map((tl) => tl.name),
+  );
 });

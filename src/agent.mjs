@@ -7,6 +7,8 @@ import { validateArgs, formatResult, isMutating, throwIfAborted, wait, withToolC
 import { createRunContext, observe, toolSummary } from "./runtime/events.mjs";
 import { isReadOnlyTool, VALUE_MOVING_TOOL_NAMES } from "./tool-effects.mjs";
 import { redactSecrets } from "./secrets.mjs";
+import { canCompactContext, compactContext, estimateContextTokens } from "./context.mjs";
+import { isLocalProvider } from "./local-models.mjs";
 
 const MAX_STEPS = 50;
 
@@ -88,16 +90,30 @@ export const DEFAULT_LIMITS = {
   maxSteps: MAX_STEPS, maxToolCallsPerTurn: 16, maxTotalToolCalls: 200,
   maxParallelTools: 4, maxResultChars: 50_000,
   toolRetryAttempts: 0, toolRetryDelay: 500,
+  autoCompact: true, compactRatio: 0.8,
 };
 
 export function agentLimits(config = {}) {
   const a = config.agent || {};
-  return Object.fromEntries(Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => {
+  const intKeys = ["maxSteps", "maxToolCallsPerTurn", "maxTotalToolCalls", "maxParallelTools", "maxResultChars", "toolRetryAttempts", "toolRetryDelay"];
+  const out = Object.fromEntries(intKeys.map(key => {
+    const fallback = DEFAULT_LIMITS[key];
     const value = a[key] ?? (key === "toolRetryAttempts" ? a.maxRetries : undefined);
     const min = ["maxParallelTools", "maxResultChars"].includes(key) ? 1 : 0;
     return [key, Number.isSafeInteger(value) && value >= min ? value : fallback];
   }));
+  out.autoCompact = typeof a.autoCompact === "boolean" ? a.autoCompact : DEFAULT_LIMITS.autoCompact;
+  out.compactRatio = Number.isFinite(a.compactRatio) && a.compactRatio > 0 && a.compactRatio <= 1 ? a.compactRatio : DEFAULT_LIMITS.compactRatio;
+  if (Number.isSafeInteger(a.autoCompactAt) && a.autoCompactAt >= 1) out.autoCompactAt = a.autoCompactAt;
+  if (Number.isSafeInteger(a.contextWindow) && a.contextWindow >= 1) out.contextWindow = a.contextWindow;
+  if (Number.isSafeInteger(a.keepTurns) && a.keepTurns >= 1) out.keepTurns = a.keepTurns;
+  if (typeof a.localOnly === "boolean") out.localOnly = a.localOnly;
+  return out;
 }
+
+/**
+ * @typedef {typeof DEFAULT_LIMITS & { autoCompactAt?: number, contextWindow?: number, keepTurns?: number, localOnly?: boolean }} AgentLimits
+ */
 
 /**
  * @typedef {object} AgentHooks
@@ -105,6 +121,7 @@ export function agentLimits(config = {}) {
  * @property {(piece: string) => void} [onDelta]
  * @property {(text: string) => void} [onAssistantEnd]
  * @property {(messages: any[]) => unknown} [onCheckpoint]
+ * @property {(info: { beforeTokens: number, afterTokens: number, beforeCount: number, afterCount: number }) => unknown} [onCompact]
  * @property {() => unknown} [onTurnEnd]
  * @property {(usage: any) => void} [onUsage]
  * @property {(toolCall: any) => void} [onToolStart]
@@ -114,8 +131,33 @@ export function agentLimits(config = {}) {
  * @property {(question: string) => unknown} [askUser]
  */
 
+function compactThreshold(limits, target) {
+  if (limits.autoCompact === false) return null;
+  if (Number.isFinite(limits.autoCompactAt) && limits.autoCompactAt > 0) return limits.autoCompactAt;
+  const win = limits.contextWindow ?? target?.contextWindow ?? target?.capabilities?.contextWindow;
+  const ratio = Number.isFinite(limits.compactRatio) && limits.compactRatio > 0 && limits.compactRatio <= 1 ? limits.compactRatio : DEFAULT_LIMITS.compactRatio;
+  return Number.isFinite(win) && win > 0 ? Math.floor(win * ratio) : null;
+}
+
+function usageContextTokens(usage, target) {
+  const input = Number(usage?.input_tokens) || 0;
+  if (target?.provider?.api === "anthropic" || Number.isFinite(usage?.cache_write_tokens)) {
+    return input + (Number(usage?.cache_read_tokens) || 0) + (Number(usage?.cache_write_tokens) || 0);
+  }
+  return input;
+}
+
+function assertCompactionTargetAllowed(target, limits) {
+  if (!limits.localOnly) return;
+  const provider = target?.provider;
+  const hasNetworkProvider = Boolean(provider?.api || provider?.baseURL);
+  if (target?.locality === "cloud" || (hasNetworkProvider && !isLocalProvider(provider))) {
+    throw new Error("local-only mode refuses cloud model for compaction");
+  }
+}
+
 /**
- * @param {{ target: any, messages: any[], system?: string, tools: any[], hooks?: AgentHooks, limits?: Partial<typeof DEFAULT_LIMITS>,
+ * @param {{ target: any, messages: any[], system?: string, tools: any[], hooks?: AgentHooks, limits?: Partial<AgentLimits>,
  *   fallbacks?: any[], signal?: AbortSignal, state?: { totalToolCalls: number }, readOnly?: boolean, context?: any, callModelImpl?: Function }} options
  */
 export async function runAgent({ target, messages, system, tools, hooks = {}, limits = DEFAULT_LIMITS, fallbacks = [], signal, state = { totalToolCalls: 0 }, readOnly = false, context, callModelImpl = callModel }) {
@@ -138,8 +180,26 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
       await hooks.onTurnEnd?.();
       return text;
     };
+    let lastInputTokens = 0;
     for (let step = 0; step < limits.maxSteps; step++) {
       throwIfAborted(signal);
+      const threshold = compactThreshold(limits, target);
+      if (threshold != null) {
+        const beforeTokens = estimateContextTokens(messages, system, schemas);
+        if (Math.max(beforeTokens, lastInputTokens) > threshold && canCompactContext(messages, limits.keepTurns)) {
+          assertCompactionTargetAllowed(target, limits);
+          const beforeCount = messages.length;
+          // Persist the full uncompacted transcript before modifying messages in place.
+          await hooks.onCheckpoint?.(messages);
+          if (await compactContext({ messages, target, signal, keepTurns: limits.keepTurns, callModelImpl })) {
+            lastInputTokens = 0;
+            const afterTokens = estimateContextTokens(messages, system, schemas);
+            const info = { beforeTokens, afterTokens, beforeCount, afterCount: messages.length };
+            await hooks.onCompact?.(info);
+            observe(context, "context.compacted", info);
+          }
+        }
+      }
       observe(context, "model.started");
       const response = await callWithFallback([target, ...fallbacks], { system, messages, tools: schemas, onDelta: hooks.onDelta, signal }, hooks, callModelImpl);
       throwIfAborted(signal);
@@ -149,8 +209,14 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
       messages.push({ role: "assistant", content: text || "", toolCalls: response.incomplete ? [] : toolCalls, ...(response.incomplete ? { incomplete: response.incomplete } : {}), ...(providerState ? { providerState } : {}), ...(usage ? { usage } : {}) });
       hooks.onAssistantEnd?.(text);
       if (usage) {
+        lastInputTokens = usageContextTokens(usage, target);
         hooks.onUsage?.(usage);
-        observe(context, "model.usage", { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens });
+        observe(context, "model.usage", {
+          inputTokens: usage.input_tokens,
+          outputTokens: usage.output_tokens,
+          ...(Number.isFinite(usage.cache_read_tokens) ? { cacheReadTokens: usage.cache_read_tokens } : {}),
+          ...(Number.isFinite(usage.cache_write_tokens) ? { cacheWriteTokens: usage.cache_write_tokens } : {}),
+        });
       }
       if (response.incomplete) {
         outcome = 'error';

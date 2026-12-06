@@ -8,6 +8,7 @@ const TYPES = new Set([
   "model.started",
   "model.finished",
   "model.usage",
+  "context.compacted",
   "tool.requested",
   "approval.requested",
   "approval.resolved",
@@ -113,8 +114,11 @@ export function createEventBus({ bufferSize = 500 } = {}) {
       if (typeof input.model === "string" && type === "run.started")
         data.model = safeText(input.model, 100);
       if (OUTCOMES.has(input.outcome)) data.outcome = input.outcome;
-      for (const key of ["inputTokens", "outputTokens"])
+      for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"])
         if (type === "model.usage" && Number.isFinite(input[key]))
+          data[key] = Math.max(0, Math.round(input[key]));
+      for (const key of ["beforeTokens", "afterTokens", "beforeCount", "afterCount"])
+        if (type === "context.compacted" && Number.isFinite(input[key]))
           data[key] = Math.max(0, Math.round(input[key]));
       if (Number.isFinite(input.durationMs))
         data.durationMs = Math.max(0, Math.round(input.durationMs));
