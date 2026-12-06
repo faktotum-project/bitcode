@@ -419,7 +419,7 @@ test("two processes cannot breach daily budget or min reserve together on Cashu"
   const x = setup(t);
   const results = await Promise.all([
     child(x.home, "prepare-send", x.root, "20000"),
-    child(x.home, "prepare-send", x.root, "20000"),
+    child(x.home, "prepare-send", x.root, "15000"),
   ]);
   assert.equal(results.filter(r => r.ok).length, 1, JSON.stringify(results));
   assert.match(results.find(r => !r.ok).error, /daily limit/);
