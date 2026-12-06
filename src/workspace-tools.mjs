@@ -190,10 +190,19 @@ async function readBoundedResponse(response, maxBytes = MAX_SEARCH_BODY_BYTES) {
 }
 
 async function queryEndpoint(fetchImpl, endpoint, query, timeoutMs, signal) {
-  const targetUrl = buildSearchUrl(endpoint, query);
-  const signals = [AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])];
+  // AbortSignal.timeout() uses an unref'd timer on Node 22, so a stalled fetch could let the event loop exit before it fires.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new DOMException(`web search timeout after ${timeoutMs} ms`, "TimeoutError")), timeoutMs);
+  try {
+    return await fetchSearchResults(fetchImpl, buildSearchUrl(endpoint, query), AbortSignal.any([timeout.signal, ...(signal ? [signal] : [])]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchSearchResults(fetchImpl, targetUrl, signal) {
   const response = await fetchImpl(targetUrl, {
-    signal: AbortSignal.any(signals),
+    signal,
     headers: { accept: "application/json, text/html;q=0.9, text/plain;q=0.8", "user-agent": "bitcode" },
   });
   if (!response.ok) {

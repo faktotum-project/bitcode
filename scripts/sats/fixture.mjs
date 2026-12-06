@@ -29,7 +29,7 @@ export async function startCliFixture({ args = ["--sats", "--no-session"], cwd, 
     if (input.messages.at(-1)?.role === "user" || prompt === "max") {
       if (prompt === "change") tool = { name: "write_file", args: { path: "example.txt", content: "PRIVATE_CONTENT <img src=x onerror=alert(1)>" } };
       else if (prompt === "delegate") tool = { name: "subagent", args: { agent: "hash", prompt: "read" } };
-      else if (["read", "max", "hostile"].includes(prompt)) tool = { name: "read_file", args: { path: prompt === "hostile" ? "<img src=x onerror=alert(1)>" : "note.txt" } };
+      else if (["read", "max", "hostile"].includes(prompt)) tool = { name: "read_file", args: prompt === "hostile" ? { path: "<img src=x onerror=alert(1)>" } : prompt === "max" ? { path: "note.txt", offset: requests.length } : { path: "note.txt" } };
       else text = "PRIVATE_FINAL_RESULT";
     } else text = "PRIVATE_FINAL_RESULT <img src=x onerror=alert(1)>";
     res.writeHead(200, { "Content-Type": "text/event-stream" });
