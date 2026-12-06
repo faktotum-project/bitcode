@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { collectLintFiles } from "../scripts/lint.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("lint discovery skips dependencies, scratch copies and build output", (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "bc-lint-"));
@@ -17,4 +20,18 @@ test("lint discovery skips dependencies, scratch copies and build output", (t) =
     writeFileSync(path.join(target, "invalid.mjs"), "export const broken =\n");
   }
   assert.deepEqual(collectLintFiles(root), [included]);
+});
+
+test("no source module in src/ or desktop/core/ exceeds 600 lines", () => {
+  const files = collectLintFiles(REPO_ROOT).filter(file => {
+    const rel = path.relative(REPO_ROOT, file).split(path.sep).join("/");
+    return rel.endsWith(".mjs") && (rel.startsWith("src/") || rel.startsWith("desktop/core/"));
+  });
+  assert.ok(files.length > 50);
+  const offenders = [];
+  for (const file of files) {
+    const lines = readFileSync(file, "utf8").split("\n").length - 1;
+    if (lines > 600) offenders.push(`${path.relative(REPO_ROOT, file)}: ${lines} lines`);
+  }
+  assert.deepEqual(offenders, [], `modules above 600 lines:\n${offenders.join("\n")}`);
 });
