@@ -9,6 +9,7 @@ import { isReadOnlyTool, VALUE_MOVING_TOOL_NAMES } from "./tool-effects.mjs";
 import { redactSecrets } from "./secrets.mjs";
 import { canCompactContext, compactContext, estimateContextTokens } from "./context.mjs";
 import { isLocalProvider } from "./local-models.mjs";
+import { modelCapabilities } from "./model-catalog.mjs";
 
 const MAX_STEPS = 50;
 
@@ -134,7 +135,10 @@ export function agentLimits(config = {}) {
 function compactThreshold(limits, target) {
   if (limits.autoCompact === false) return null;
   if (Number.isFinite(limits.autoCompactAt) && limits.autoCompactAt > 0) return limits.autoCompactAt;
-  const win = limits.contextWindow ?? target?.contextWindow ?? target?.capabilities?.contextWindow;
+  const resolvedWin = target?.provider?.api && target?.model
+    ? modelCapabilities(target.providerName, target.model, { provider: target.provider }).contextWindow
+    : null;
+  const win = limits.contextWindow ?? target?.contextWindow ?? target?.capabilities?.contextWindow ?? resolvedWin;
   const ratio = Number.isFinite(limits.compactRatio) && limits.compactRatio > 0 && limits.compactRatio <= 1 ? limits.compactRatio : DEFAULT_LIMITS.compactRatio;
   return Number.isFinite(win) && win > 0 ? Math.floor(win * ratio) : null;
 }

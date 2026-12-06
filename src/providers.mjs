@@ -197,12 +197,43 @@ function normalizeUsage(raw) {
 
 // ---- OpenAI Chat Completions (and compatible servers: Ollama, Groq, ...) ----
 
+function toOpenAIUserContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b?.type === "image" && b.mediaType && b.dataBase64) {
+      return { type: "image_url", image_url: { url: `data:${b.mediaType};base64,${b.dataBase64}` } };
+    }
+    return b;
+  });
+}
+
+function toResponsesUserContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((b) => {
+    if (b?.type === "text") return { type: "input_text", text: b.text };
+    if (b?.type === "image" && b.mediaType && b.dataBase64) {
+      return { type: "input_image", image_url: `data:${b.mediaType};base64,${b.dataBase64}` };
+    }
+    return b;
+  });
+}
+
+function toAnthropicUserContent(content) {
+  if (!Array.isArray(content)) return [{ type: "text", text: content }];
+  return content.map((b) => {
+    if (b?.type === "image" && b.mediaType && b.dataBase64 && !b.source) {
+      return { type: "image", source: { type: "base64", media_type: b.mediaType, data: b.dataBase64 } };
+    }
+    return { ...b };
+  });
+}
+
 function toOpenAIMessages(system, messages, provider, model) {
   const out = [];
   if (system) out.push({ role: "system", content: system });
   for (const m of messages) {
     if (m.role === "user") {
-      out.push({ role: "user", content: m.content });
+      out.push({ role: "user", content: toOpenAIUserContent(m.content) });
     } else if (m.role === "assistant") {
       const msg = { role: "assistant", content: m.content || "" };
       const state = m.providerState;
@@ -363,7 +394,7 @@ function parseArgs(raw) {
 async function callResponses({ provider, model, apiKey, system, messages, tools, onDelta, signal }) {
   const input = [];
   for (const m of messages) {
-    if (m.role === "user") input.push({ role: "user", content: m.content });
+    if (m.role === "user") input.push({ role: "user", content: toResponsesUserContent(m.content) });
     else if (m.role === "tool") input.push({ type: "function_call_output", call_id: m.toolCallId, output: String(m.content) });
     else if (m.role === "assistant") {
       if (m.providerState?.api === "responses" && m.providerState.baseURL === provider.baseURL && m.providerState.model === model) input.push(...m.providerState.output);
@@ -430,8 +461,7 @@ function toAnthropicMessages(messages, { cache = true } = {}) {
   const raw = [];
   for (const m of messages) {
     if (m.role === "user") {
-      const content = Array.isArray(m.content) ? m.content.map((b) => ({ ...b })) : [{ type: "text", text: m.content }];
-      raw.push({ role: "user", content });
+      raw.push({ role: "user", content: toAnthropicUserContent(m.content) });
     } else if (m.role === "assistant") {
       const blocks = [];
       if (m.content) blocks.push({ type: "text", text: m.content });

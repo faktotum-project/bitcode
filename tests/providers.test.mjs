@@ -456,3 +456,54 @@ test("6-turn reference session replay measures uncached vs cached input token co
     `(${cacheHitPct}% cache hit) | effective_cost_tokens=${cachedCostEquiv} vs ${uncachedCostEquiv} (${savingsPct}% savings)`,
   );
 });
+
+test("multimodal user image content blocks serialize for Anthropic, OpenAI Chat and Responses", async () => {
+  const { buildUserContent } = await import("../src/mentions.mjs");
+  const content = buildUserContent("inspect this chart", [{ mediaType: "image/png", dataBase64: "iVBORw0KGgo=" }]);
+  let seenAnthropic = null;
+  handler = (req, res) => {
+    let body = "";
+    req.on("data", c => { body += c; });
+    req.on("end", () => {
+      seenAnthropic = JSON.parse(body);
+      stream(res, [
+        { type: "message_start", message: { usage: { input_tokens: 10 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+        { type: "message_delta", usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ]);
+    });
+  };
+  await callModel({ provider: { api: "anthropic", baseURL: `http://127.0.0.1:${port}` }, model: "claude-sonnet-4-6", apiKey: "k", messages: [{ role: "user", content }], tools: [] });
+  assert.equal(seenAnthropic.messages[0].content[1].type, "image");
+  assert.equal(seenAnthropic.messages[0].content[1].source.media_type, "image/png");
+  assert.equal(seenAnthropic.messages[0].content[1].source.data, "iVBORw0KGgo=");
+
+  let seenChat = null;
+  handler = (req, res) => {
+    let body = "";
+    req.on("data", c => { body += c; });
+    req.on("end", () => {
+      seenChat = JSON.parse(body);
+      stream(res, [{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+    });
+  };
+  await callModel({ provider: { api: "openai", baseURL: `http://127.0.0.1:${port}` }, model: "gpt-4o", apiKey: "k", messages: [{ role: "user", content }], tools: [] });
+  assert.equal(seenChat.messages[0].content[1].type, "image_url");
+  assert.equal(seenChat.messages[0].content[1].image_url.url, "data:image/png;base64,iVBORw0KGgo=");
+
+  let seenResp = null;
+  handler = (req, res) => {
+    let body = "";
+    req.on("data", c => { body += c; });
+    req.on("end", () => {
+      seenResp = JSON.parse(body);
+      stream(res, [{ type: "response.completed", response: { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 10, output_tokens: 2 } } }]);
+    });
+  };
+  await callModel({ provider: { api: "responses", baseURL: `http://127.0.0.1:${port}` }, model: "gpt-4.1", apiKey: "k", messages: [{ role: "user", content }], tools: [] });
+  assert.equal(seenResp.input[0].content[0].type, "input_text");
+  assert.equal(seenResp.input[0].content[1].type, "input_image");
+  assert.equal(seenResp.input[0].content[1].image_url, "data:image/png;base64,iVBORw0KGgo=");
+});

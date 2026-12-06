@@ -11,7 +11,8 @@ import { providerHealth } from "./providers.mjs";
 import { isLocalProvider, describeLocalModel, localSetupHint } from "./local-models.mjs";
 import { localInventory, bestLocalModel, runtimeProvider } from "./local-inventory.mjs";
 import { loadPlugins } from "./plugins.mjs";
-import { dependencyReport, sandboxReport } from "./diagnostics.mjs";
+import { dependencyReport, modelReport, sandboxReport } from "./diagnostics.mjs";
+import { modelCapabilities } from "./model-catalog.mjs";
 import { launchDesktop } from "./desktop-launch.mjs";
 import { VERSION } from "./version.mjs";
 import { closeCashuDaemons } from "./cashu/mint.mjs";
@@ -49,7 +50,7 @@ import { assertFinanceModel, financeAgentTools } from "./finance/agent.mjs";
 import { recoverFinanceLock } from "./finance/store.mjs";
 import { loadCommands, expandCommand } from "./commands.mjs";
 import { loadAgents, findAgent, agentsDir } from "./agents.mjs";
-import { expandMentions } from "./mentions.mjs";
+import { expandMentions, expandMentionsWithMedia, buildUserContent } from "./mentions.mjs";
 import { readLine, question, closeInput, setInputDriver, readSecret } from "./tui.mjs";
 import { createPresenter, fullscreenSupported } from "./tui/presenter.mjs";
 import {
@@ -309,7 +310,7 @@ export async function main(argv) {
   if (["doctor", "tools", "mcp"].includes(opts.command)) {
     const ext = await loadExtensions(config, profile);
     try {
-      const tools = buildTools(config, { profile, workspaceRoot: root, sandbox: permissions.sandbox });
+      const tools = buildTools(config, { profile, workspaceRoot: root, sandbox: permissions.sandbox, localOnly: Boolean(config?.localOnly) });
       if (opts.command === "tools") return printData(tools.map(({ name, description, parameters, mutating }) => ({ name, description, parameters, mutating })), opts);
       if (opts.command === "mcp") return printData(ext.mcpServers, opts);
       const lines = doctorLines(config, { toolCount: tools.length, ...ext });
@@ -346,7 +347,7 @@ export async function main(argv) {
   const ext = await loadExtensions(config, profile); // plugins + MCP register their tools first
   const plan = { steps: [] };
   let tools;
-  try { tools = buildTools(config, { modelRef, agents, system, skills, plan, profile, workspaceRoot: root, sandbox: permissions.sandbox }); }
+  try { tools = buildTools(config, { modelRef, agents, system, skills, plan, profile, workspaceRoot: root, sandbox: permissions.sandbox, finance: Boolean(opts.finance), localOnly: Boolean(config?.localOnly) }); }
   catch (err) { await closeMcpConnections(); await closeWavelength(); throw err; }
 
   const limits = agentLimits(config);
@@ -590,6 +591,8 @@ function doctorLines(config, { toolCount, plugins = [], mcpServers = [] } = {}) 
   lines.push(`  node      ${t.body(process.version)}`);
   lines.push(`  network   ${t.body(resolveNetwork(config).name)}`);
   lines.push(`  config    ${t.faint(configPath())}`);
+  const activeModel = modelReport(config);
+  if (activeModel.ok) lines.push(`  model     ${t.body(activeModel.spec)} ${t.faint(`(${activeModel.summary})`)}`);
   lines.push(t.label("Providers"));
   for (const { line } of providerRows(config)) lines.push("  " + line);
   lines.push(t.label("Tools"));
@@ -829,9 +832,14 @@ async function oneShot({ target, system, tools, network, prompt, limits, fallbac
   const commands = loadCommands();
   if (prompt.startsWith("/")) { const [name, ...args] = prompt.slice(1).split(/\s+/); const command = commands.find(c => c.name === name); if (command) prompt = expandCommand(command, args.join(" ")); }
   const messages = session.messages;
-  messages.push({ role: "user", content: expandMentions(prompt) });
+  const { text: userText, images: userImages } = expandMentionsWithMedia(prompt, cwd);
+  if (userImages.length) {
+    const caps = modelCapabilities(target?.providerName, target?.model, { provider: target?.provider });
+    if (!caps.images) throw new Error(`model ${target?.spec || target?.model || "active"} does not support image input`);
+  }
+  messages.push({ role: "user", content: buildUserContent(userText, userImages) });
   const events = [];
-  const usage = { input_tokens: 0, output_tokens: 0 };
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
   const checkpoint = new TurnCheckpoint(root);
   const persist = () => { if (!opts.noSession) saveSession(cwd, { ...session, messages, model: target.spec, network }); };
   const hooks = opts.json ? { onToolEnd: (tc, result) => events.push({ name: tc.name, result }) } : buildHooks({ checkpoint });
@@ -843,7 +851,12 @@ async function oneShot({ target, system, tools, network, prompt, limits, fallbac
   // One-shot sessions do not expose /undo; avoid a potentially expensive
   // workspace snapshot before short-lived CI-style commands.
   hooks.onCheckpoint = persist;
-  hooks.onUsage = u => { usage.input_tokens += u.input_tokens || 0; usage.output_tokens += u.output_tokens || 0; };
+  hooks.onUsage = u => {
+    usage.input_tokens += u.input_tokens || 0;
+    usage.output_tokens += u.output_tokens || 0;
+    usage.cache_read_tokens += u.cache_read_tokens || 0;
+    usage.cache_write_tokens += u.cache_write_tokens || 0;
+  };
   try {
     const answer = await runWithInterrupt({ target, system, messages, tools, hooks, limits, fallbacks, readOnly: opts.readOnly });
     const summary = checkpoint.finalize();
@@ -992,7 +1005,7 @@ async function interactive({ target, system, tools, network, config, yolo, agent
             config.profile = next;
             currentProject = discoverProject(root);
             currentSystem = systemPrompt({ profile: next, network, lightning: !!config.lightning?.lndRestUrl, project: currentProject }) + (next === "rgb" ? "" : "\n\n" + contextPrompt(root, loadSkills(root)));
-            currentTools = buildTools(config, { modelRef, agents, system: currentSystem, skills: loadSkills(root), plan, profile: next, workspaceRoot: root, sandbox: permissions.sandbox });
+            currentTools = buildTools(config, { modelRef, agents, system: currentSystem, skills: loadSkills(root), plan, profile: next, workspaceRoot: root, sandbox: permissions.sandbox, localOnly: Boolean(config?.localOnly) });
           },
           setActive: (x) => {
             active = x;
@@ -1005,7 +1018,19 @@ async function interactive({ target, system, tools, network, config, yolo, agent
     }
 
     checkpoint.reset();
-    messages.push({ role: "user", content: expandMentions(input) });
+    let userContent;
+    try {
+      const { text: userText, images: userImages } = expandMentionsWithMedia(input, cwd);
+      if (userImages.length) {
+        const caps = modelCapabilities(active?.providerName, active?.model, { provider: active?.provider });
+        if (!caps.images) throw new Error(`model ${active?.spec || active?.model || "active"} does not support image input`);
+      }
+      userContent = buildUserContent(userText, userImages);
+    } catch (err) {
+      out(t.danger(`error: ${err.message}`));
+      continue;
+    }
+    messages.push({ role: "user", content: userContent });
     try {
       await runWithInterrupt({ target: active, system: currentSystem, messages, tools: currentTools, hooks: buildHooks({ approve, askUser: question, onCheckpoint: persist, checkpoint, onMutation: tc => { checkpoint.begin(tc); checkpoint.recordProtected(tc); } }), limits: { ...agentLimits(config), ...(maxStepsOverride ? { maxSteps: maxStepsOverride } : {}) }, fallbacks: resolveFallbacks(config), readOnly, context: createContext() });
     } catch (err) {
