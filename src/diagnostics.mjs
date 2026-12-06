@@ -3,6 +3,9 @@ import path from "node:path";
 import { cdkCliPath } from "./cashu/wallet.mjs";
 import { wavedBinPath, wavecliBinPath } from "./wavelength/daemon.mjs";
 import { bubblewrapStatus } from "./permissions.mjs";
+import { resolveModel } from "./config.mjs";
+import { isLocalProvider } from "./local-models.mjs";
+import { formatModelCapabilities, modelCapabilities } from "./model-catalog.mjs";
 
 export function executable(command) {
   const candidates = command.includes(path.sep) ? [command] : (process.env.PATH || "").split(path.delimiter).map(dir => path.join(dir, command));
@@ -17,6 +20,37 @@ export function dependencyReport(config = {}) {
     { name: "wavecli", path: executable(wavecliBinPath()), purpose: "Wavelength MCP; npm run build:wavelength" },
     { name: "waved", path: executable(wavedBinPath()), purpose: "Wavelength daemon; npm run build:wavelength" },
   ];
+}
+
+// Active model context window and capabilities for `bitcode doctor`.
+export function modelReport(config = {}, { cliModel, liveMeta } = {}) {
+  try {
+    const target = resolveModel({ cliModel, config });
+    const capabilities = modelCapabilities(target.providerName, target.model, { provider: target.provider, liveMeta });
+    return {
+      ok: true,
+      spec: target.spec,
+      provider: target.providerName,
+      model: target.model,
+      api: target.provider.api,
+      local: isLocalProvider(target.provider),
+      contextWindow: capabilities.contextWindow,
+      maxOutputTokens: capabilities.maxOutputTokens,
+      capabilities,
+      summary: formatModelCapabilities(capabilities),
+    };
+  } catch (err) {
+    const spec = cliModel || process.env.BITCODE_MODEL || config.model || null;
+    return {
+      ok: false,
+      spec,
+      error: err.message,
+      contextWindow: null,
+      maxOutputTokens: null,
+      capabilities: null,
+      summary: "",
+    };
+  }
 }
 
 // Linux sandbox readiness for full-auto and the desktop worker. The sysctl only

@@ -3,7 +3,7 @@
 // Esc or ← goes back one level; nothing is saved until a value is chosen.
 import { allProviders, resolveModel, saveConfig } from "./config.mjs";
 import { isLocalProvider } from "./local-models.mjs";
-import { providerModels, providerNeedsKey } from "./model-catalog.mjs";
+import { formatModelCapabilities, providerModels, providerNeedsKey } from "./model-catalog.mjs";
 import { providerAdd } from "./settings.mjs";
 import { bubblewrapAvailable, PERMISSION_MODES } from "./permissions.mjs";
 import { PROFILES } from "./project.mjs";
@@ -39,7 +39,10 @@ export async function pickModel({ ui, config, activeSpec, lang }) {
     }
     const activeModel = activeSpec?.startsWith(provider.value + "/") ? activeSpec.slice(provider.value.length + 1) : null;
     const items = providerModels(provider.value, allProviders(config)[provider.value]).then(({ models, error }) => [
-      ...models.map((m) => ({ label: m.id, value: m.id, hint: m.hint, current: m.id === activeModel })),
+      ...models.map((m) => {
+        const hint = [m.hint, formatModelCapabilities(m.capabilities)].filter(Boolean).join(" · ");
+        return { label: m.id, value: m.id, hint, current: m.id === activeModel, ...(m.capabilities ? { capabilities: m.capabilities } : {}) };
+      }),
       { label: w.custom, value: null, hint: error ? `${w.customHint} · ${error}` : w.customHint, muted: true },
     ]);
     const model = await ui.select({ title: `${provider.value} · ${w.model}`, subtitle: activeSpec, items });

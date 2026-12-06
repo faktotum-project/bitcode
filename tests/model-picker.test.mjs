@@ -21,3 +21,36 @@ test("pickModel walks provider then model, and Esc on models returns to provider
   assert.equal(spec, "mock/two");
   assert.deepEqual(titles, ["Model · provider", "mock · model", "Model · provider", "mock · model"]);
 });
+
+test("pickModel attaches compact capability tags to model hints", async () => {
+  const config = {
+    providers: {
+      anthropic: {
+        api: "anthropic",
+        baseURL: "http://127.0.0.1:9",
+        keyEnv: null,
+        apiKey: "k",
+        defaultModel: "claude-sonnet-4-6",
+        models: ["claude-3-5-sonnet-20241022"],
+      },
+    },
+  };
+  let seenItems = [];
+  const ui = {
+    toast() {},
+    ask: async () => "",
+    async select({ items }) {
+      const list = await items;
+      if (list.some((i) => i.value === "anthropic")) return list.find((i) => i.value === "anthropic");
+      seenItems = list;
+      return list.find((i) => i.value === "claude-3-5-sonnet-20241022");
+    },
+  };
+  const spec = await pickModel({ ui, config, activeSpec: "anthropic/claude-sonnet-4-6", lang: "en" });
+  assert.equal(spec, "anthropic/claude-3-5-sonnet-20241022");
+  const def = seenItems.find((i) => i.value === "claude-sonnet-4-6");
+  const c35 = seenItems.find((i) => i.value === "claude-3-5-sonnet-20241022");
+  assert.equal(def.hint, "default · 200k ctx · tools · img · reason · cache");
+  assert.equal(c35.hint, "200k ctx · tools · img · cache");
+  assert.equal(c35.capabilities.contextWindow, 200_000);
+});
