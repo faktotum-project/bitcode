@@ -156,7 +156,7 @@ test("A06: requested / pending / denied are not execution or success", async () 
   assert.match(messages.find((m) => m.role === "tool").content, /denied/);
   assert.equal(events.filter((e) => e.type === "run.finished").length, 1);
 });
-test("approval callback failure denies; one-shot absence still explicitly auto-approves", async () => {
+test("a failing or missing approval callback denies state changes", async () => {
   for (const approve of [
     () => {
       throw new Error("failed");
@@ -180,7 +180,7 @@ test("approval callback failure denies; one-shot absence still explicitly auto-a
         { text: "done" },
       ]),
     });
-    assert.equal(executed, approve ? 0 : 1);
+    assert.equal(executed, 0);
   }
 });
 test("A07/A08: autonomous child inherits approval, has fresh history, parent gets final answer only", async (t) => {
@@ -464,7 +464,7 @@ test("shared stages, safe external-file summaries and isolated async observers",
 
 test("read-only schema excludes invoice creation and delegation regardless of adapter labels", async () => {
   let calls = 0;
-  await runAgent({ target, messages: [], tools: [tool("ln_invoice_create", false, () => calls++), tool("subagent", false, () => calls++)], readOnly: true,
+  await runAgent({ target, messages: [], tools: [{ ...tool("ln_invoice_create", false, () => calls++), effect: "node-state" }, tool("subagent", false, () => calls++)], readOnly: true,
     callModelImpl: fake([{ toolCalls: [call("ln_invoice_create")] }, { text: "denied" }]),
   });
   assert.equal(calls, 0);

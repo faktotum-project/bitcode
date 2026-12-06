@@ -19,6 +19,8 @@ import { closeProcesses } from "./processes.mjs";
 import { loadSkills, contextPrompt, contextStats, compactContext } from "./context.mjs";
 import { savePlan, latestPlan } from "./plans.mjs";
 import { isMutating } from "./runtime.mjs";
+import { requiresPaymentApproval } from "./tool-effects.mjs";
+export { requiresPaymentApproval };
 import { closeMcpConnections, mcpTools } from "./mcp.mjs";
 import { closeWavelength, wavelengthTools } from "./wavelength/tools.mjs";
 import { emit } from "./hooks.mjs";
@@ -40,13 +42,15 @@ import { bubblewrapAvailable, mayAutoApprove, resolvePermissions } from "./permi
 import { TurnCheckpoint } from "./checkpoint.mjs";
 import { resolveNetwork } from "./bitcoin/network.mjs";
 import { wallet } from "./bitcoin/wallet.mjs";
-import { executeBitcoin, financeStatus, prepareBitcoin, reconcileBitcoin, recoverBitcoinOperation, setFinancePolicy } from "./finance/bitcoin.mjs";
+import { executeProposal, financeStatus, prepareProposal, reconcileProposal, recoverProposal, setFinancePolicy } from "./finance/engine.mjs";
+import { createRails, isBolt11 } from "./finance/rails/index.mjs";
+import { proposalFields } from "./finance/review.mjs";
 import { assertFinanceModel, financeAgentTools } from "./finance/agent.mjs";
 import { recoverFinanceLock } from "./finance/store.mjs";
 import { loadCommands, expandCommand } from "./commands.mjs";
 import { loadAgents, findAgent, agentsDir } from "./agents.mjs";
 import { expandMentions } from "./mentions.mjs";
-import { readLine, question, closeInput, setInputDriver } from "./tui.mjs";
+import { readLine, question, closeInput, setInputDriver, readSecret } from "./tui.mjs";
 import { createPresenter, fullscreenSupported } from "./tui/presenter.mjs";
 import {
   saveSession,
@@ -164,6 +168,7 @@ Usage:
   bitcode doctor                     print a diagnostics report
   bitcode desktop                    open the bitcode desktop app, if installed
   bitcode wallet seed                reveal the wallet's mnemonic (human only)
+  bitcode wallet import              restore a wallet from a recovery phrase (human only)
   bitcode finance status             show protected signet/testnet proposals
   bitcode finance policy <payment> <daily> <fee> <reserve>  set limits in sats
   bitcode finance prepare <address> <sats> [sat/vB]         prepare a proposal
@@ -186,7 +191,6 @@ Options:
       --read-only                    expose only read-only tools
       --json                         one-shot JSON result (answer, usage, events)
       --max-steps <n>                bound the number of model rounds
-      --allow-payments               explicitly authorize financial tools in one-shot mode
       --finance                      local, restricted proposal-only assistant
       --sats                         local Sats observer (interactive only)
       --no-session                   disable automatic transcript saving
@@ -235,7 +239,7 @@ export function parseArgs(argv) {
     if (a === "--yolo") { opts.yolo = true; opts.permission = "full-auto"; }
     else if (a === "--json") opts.json = true;
     else if (a === "--read-only") opts.readOnly = true;
-    else if (a === "--allow-payments") opts.allowPayments = true;
+    else if (a === "--allow-payments") throw new Error("--allow-payments was removed: an unattended run can only prepare payment proposals; a person pays them with bitcode finance execute <id>");
     else if (a === "--finance") opts.finance = true;
     else if (a === "--sats") opts.sats = true;
     else if (a === "--no-session") opts.noSession = true;
@@ -322,11 +326,11 @@ export async function main(argv) {
   }
 
   if (opts.finance) {
-    if (!opts.prompt || opts.resume || opts.allowPayments || opts.command) throw new Error("--finance requires a fresh one-shot prompt and does not accept --resume or --allow-payments");
+    if (!opts.prompt || opts.resume || opts.command) throw new Error("--finance requires a fresh one-shot prompt and does not accept --resume");
     assertFinanceModel(target);
     const ctx = resolveNetwork(config);
     const messages = [{ role: "user", content: opts.prompt }];
-    const system = `You are bitcode's local financial proposal assistant on Bitcoin ${ctx.name}. You can inspect policy and prepare unsigned proposals only. Never claim a payment has been sent. For execution, tell the human to review and run bitcode finance execute <proposal-id> in an interactive terminal. Do not ask for seeds, keys, macaroons or credentials.`;
+    const system = `You are bitcode's local financial proposal assistant on Bitcoin ${ctx.name}${config.lightning?.lndRestUrl ? " and its test Lightning node" : ""}. You can inspect policy and prepare unsigned proposals only. Never claim a payment has been sent. For execution, tell the human to review and run bitcode finance execute <proposal-id> in an interactive terminal. Do not ask for seeds, keys, macaroons or credentials.`;
     const tools = financeAgentTools(config, root);
     const answer = await runWithInterrupt({ target, system, messages, tools, fallbacks: [], hooks: { approve: () => true }, limits: agentLimits(config), readOnly: opts.readOnly });
     if (opts.json) return printData({ status: "completed", answer, payment_status: "not_sent", model: target.spec, profile: "finance", events: messages.filter(m => m.role === "tool").map(m => ({ name: m.name, result: m.content })) }, opts);
@@ -385,7 +389,7 @@ async function walletCommand(sub, config) {
 
   if (sub === "seed") {
     if (!w.exists()) {
-      out(t.danger(`no ${ctx.name} wallet at ${w.file}. Run the agent's wallet_create tool first.`));
+      out(t.danger(`no ${ctx.name} wallet at ${w.file}. Ask the agent to run wallet_create, or restore one with bitcode wallet import.`));
       process.exit(1);
     }
     out(t.danger("This reveals your wallet's secret recovery phrase."));
@@ -407,8 +411,20 @@ async function walletCommand(sub, config) {
     return;
   }
 
+  if (sub === "import") {
+    if (!process.stdin.isTTY) throw new Error("bitcode wallet import needs an interactive terminal");
+    if (w.exists()) throw new Error(`a ${ctx.name} wallet already exists at ${w.file}; move it away before importing another seed`);
+    out(t.faint(`Restoring a ${ctx.name} wallet. The recovery phrase stays in this terminal and is never shown to the agent.`));
+    const mnemonic = await readSecret({ prompt: "Recovery phrase (12-24 words): " });
+    if (!mnemonic) { out(t.faint("aborted")); return; }
+    const r = w.importMnemonic(mnemonic.toLowerCase().split(/\s+/).join(" "));
+    out(t.ok(`wallet restored for ${ctx.name}`));
+    out(`file ${r.file}\naddress[0] ${r.address0}`);
+    return;
+  }
+
   out(t.danger(`unknown wallet subcommand: ${sub || "(none)"}`));
-  out(t.faint("usage: bitcode wallet seed"));
+  out(t.faint("usage: bitcode wallet seed | bitcode wallet import"));
   process.exit(1);
 }
 
@@ -427,25 +443,25 @@ async function financeCommand(args, config, opts) {
     return printData(setFinancePolicy(policy), opts);
   }
   if (sub === "prepare") {
-    if (values.length < 2 || values.length > 3) throw new Error("usage: bitcode finance prepare <address> <amount-sats> [fee-rate-sat/vB]");
-    return printData(await prepareBitcoin(config, { to: values[0], amountSats: values[1], feeRate: values[2] }), opts);
+    const rails = createRails();
+    const [target, ...rest] = values;
+    if (isBolt11(target)) {
+      if (rest.length > 1) throw new Error("usage: bitcode finance prepare <bolt11-invoice> [max-fee-sats]");
+      return printData(await prepareProposal(rails.lightning, config, { invoice: target.replace(/^lightning:/i, ""), maxFeeSats: rest[0] }), opts);
+    }
+    if (values.length < 2 || values.length > 3) throw new Error("usage: bitcode finance prepare <address> <amount-sats> [fee-rate-sat/vB] | <bolt11-invoice> [max-fee-sats]");
+    return printData(await prepareProposal(rails.bitcoin, config, { to: values[0], amountSats: values[1], feeRate: values[2] }), opts);
   }
   if (sub === "execute") {
     if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance execute requires an interactive terminal and a proposal id");
-    const result = await executeBitcoin(config, values[0], { approve: async proposal => {
+    const result = await executeProposal(createRails(), config, values[0], { approve: async proposal => {
       const caps = detectCaps();
       if (caps.level !== "text") out("\n" + reviewCard(proposal, caps, satLang()));
       else {
-      out(`\nReview Bitcoin ${proposal.network} payment:`);
-      out(`  Wallet: ${proposal.wallet}`);
-      out(`  Recipient: ${proposal.to}`);
-      out(`  Amount: ${proposal.amountSats} sats`);
-      out(`  Fee: ${proposal.feeSats} sats (${proposal.feeRate} sat/vB)`);
-      out(`  Policy version: ${proposal.policyVersion}`);
-      out(`  Expires: ${proposal.expiresAt}`);
-      out(`  Proposal ID: ${proposal.id}`);
+        out(`\nReview ${proposal.rail} payment:`);
+        for (const [label, value] of proposalFields(proposal)) out(`  ${label}: ${value}`);
       }
-      out("Signing and broadcasting can move funds. An uncertain result will not be retried automatically.");
+      out("Paying can move funds. An uncertain result will not be retried automatically.");
       const answer = await question("Type the full proposal ID to approve: ");
       return answer.trim() === proposal.id;
     } });
@@ -453,15 +469,15 @@ async function financeCommand(args, config, opts) {
   }
   if (sub === "reconcile") {
     if (values.length !== 1) throw new Error("usage: bitcode finance reconcile <proposal-id>");
-    return printData(await reconcileBitcoin(config, values[0]), opts);
+    return printData(await reconcileProposal(createRails(), config, values[0]), opts);
   }
   if (sub === "recover") {
     if (!process.stdin.isTTY || opts.json || values.length !== 1) throw new Error("finance recover requires an interactive terminal and a proposal id");
     const proposal = financeStatus().proposals.find(p => p.id === values[0]);
     if (!proposal || proposal.status !== "executing") throw new Error("proposal is not in executing state");
-    out(`Interrupted proposal ${proposal.id}\nTxid: ${proposal.txid || "none recorded"}`);
+    out(`Interrupted ${proposal.rail} proposal ${proposal.id}\nReference: ${proposal.txid || (proposal.sendStartedAt && proposal.paymentHash) || "none recorded"}`);
     if ((await question("Type the full proposal ID to recover its state: ")).trim() !== proposal.id) return out("cancelled");
-    return printData(recoverBitcoinOperation(proposal.id), opts);
+    return printData(recoverProposal(createRails(), proposal.id), opts);
   }
   if (sub === "unlock") {
     if (!process.stdin.isTTY || opts.json || values.length) throw new Error("finance unlock requires an interactive terminal");
@@ -717,8 +733,6 @@ function printTurnSummary(files = []) {
 
 // ---- one-shot ----
 
-const FINANCIAL_TOOLS = new Set(["wallet_send", "btc_broadcast", "bitcoin_rpc", "ln_invoice_pay", "taproot_asset_send", "cashu_melt", "cashu_send", "cashu_pay_request", "cj_wallet_drain"]);
-export function requiresPaymentApproval(tool) { return tool.financial === true || FINANCIAL_TOOLS.has(tool.name); }
 function printData(value, opts = {}) { out(JSON.stringify(value, null, opts.json ? 0 : 2)); }
 async function withInterrupt(work) {
   const controller = new AbortController();
@@ -802,10 +816,10 @@ async function oneShot({ target, system, tools, network, prompt, limits, fallbac
   const checkpoint = new TurnCheckpoint(root);
   const persist = () => { if (!opts.noSession) saveSession(cwd, { ...session, messages, model: target.spec, network }); };
   const hooks = opts.json ? { onToolEnd: (tc, result) => events.push({ name: tc.name, result }) } : buildHooks({ checkpoint });
-  // One-shot mode has no approval UI and has historically been the explicit
-  // automation entry point. Financial tools remain an unconditional gate.
+  // One-shot mode has no approval UI: it may prepare payment proposals but
+  // never approves a tool that moves value.
   hooks.approve = (tc, tool) => requiresPaymentApproval(tool)
-    ? opts.allowPayments === true
+    ? false
     : opts.permission ? mayAutoApprove({ tool, args: tc.args, permissions }) : true;
   // One-shot sessions do not expose /undo; avoid a potentially expensive
   // workspace snapshot before short-lived CI-style commands.

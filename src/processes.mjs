@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { wait, throwIfAborted } from "./runtime.mjs";
 import { projectRoot, resolveWorkspacePath } from "./project.mjs";
+import { childEnv } from "./child-env.mjs";
 
 const sessions = new Map();
 const MAX_OUTPUT = 100_000;
@@ -24,7 +25,7 @@ function sandboxCommand(command, root, cwd) {
   };
 }
 
-export function startProcess({ command, cwd, timeout_ms = 120_000 }, signal, { workspaceRoot = process.cwd(), sandbox = false } = {}) {
+export function startProcess({ command, cwd, timeout_ms = 120_000 }, signal, { workspaceRoot = process.cwd(), sandbox = false, envPolicy = {} } = {}) {
   if (typeof command !== "string" || !command.trim()) throw new Error("command must be non-empty");
   if (!Number.isSafeInteger(timeout_ms) || timeout_ms < 1 || timeout_ms > 86_400_000) throw new Error("timeout_ms must be 1..86400000");
   throwIfAborted(signal);
@@ -33,9 +34,10 @@ export function startProcess({ command, cwd, timeout_ms = 120_000 }, signal, { w
   const root = projectRoot(workspaceRoot);
   const safeCwd = resolveWorkspacePath(root, cwd || ".");
   const wrapped = sandbox ? sandboxCommand(command, root, safeCwd) : null;
+  const env = childEnv(process.env, envPolicy);
   const child = wrapped
-    ? spawn(wrapped.command, wrapped.args, { cwd: safeCwd, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] })
-    : spawn(command, { cwd: safeCwd, shell: process.platform === "win32" ? true : "/bin/bash", detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+    ? spawn(wrapped.command, wrapped.args, { cwd: safeCwd, env, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] })
+    : spawn(command, { cwd: safeCwd, env, shell: process.platform === "win32" ? true : "/bin/bash", detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
   const entry = { id: randomUUID(), child, command, cwd: safeCwd, output: "", dropped: 0, done: false, exitCode: null, signal: null };
   sessions.set(entry.id, entry);
   const append = chunk => {

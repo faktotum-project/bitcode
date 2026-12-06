@@ -5,6 +5,8 @@
 import { callModel, isRetryable } from "./providers.mjs";
 import { validateArgs, formatResult, isMutating, throwIfAborted, wait, withToolContext } from "./runtime.mjs";
 import { createRunContext, observe, toolSummary } from "./runtime/events.mjs";
+import { isReadOnlyTool, VALUE_MOVING_TOOL_NAMES } from "./tool-effects.mjs";
+import { redactSecrets } from "./secrets.mjs";
 
 const MAX_STEPS = 50;
 
@@ -37,7 +39,7 @@ export function systemPrompt({ profile = "code", network = "signet", lightning =
     "",
     "Bitcoin tools:",
     "- Chain/mempool/fees: btc_fees, btc_mempool, btc_tx, btc_address, btc_block.",
-    "- Full node: bitcoin_rpc(method, params) talks to local Bitcoin Core.",
+    "- Full node: bitcoin_rpc(method, params) runs read-only queries on local Bitcoin Core.",
     "- Wallet: wallet_create, wallet_info, wallet_new_address, wallet_descriptor, wallet_send, btc_broadcast.",
     "- Liquid sidechain (read-only, public infra, no wallet): liquid_fees, liquid_mempool, liquid_tx, liquid_address, liquid_block, liquid_asset.",
     "- Lightning: ln_decode_invoice always works (no node needed)." +
@@ -52,7 +54,8 @@ export function systemPrompt({ profile = "code", network = "signet", lightning =
     "",
     "Bitcoin safety rules:",
     "- Inspect before acting: query the chain/mempool and read files instead of guessing.",
-    "- Money is irreversible. Before wallet_send, ln_invoice_pay, taproot_asset_send, cashu_melt, cashu_send, cashu_pay_request, or btc_broadcast, state network, destination, amount and fee, and let the user confirm. Never move funds the user did not ask for.",
+    "- Money is irreversible. wallet_send and ln_invoice_pay only prepare a proposal: report its ID and tell the user to review and pay it with `bitcode finance execute <id>`. Never claim a payment was sent.",
+    "- Before taproot_asset_send, cashu_melt, cashu_send, cashu_pay_request, or btc_broadcast, state network, destination, amount and fee, and let the user confirm. Never move funds the user did not ask for.",
     "- Default to test networks (signet/testnet). Treat mainnet spends as high-risk.",
     "- Amounts are in satoshis (1 BTC = 100,000,000 sats) or millisatoshis for Lightning. Show both when helpful.",
     "- Not your key, not your BTC: never suggest routing funds or keys through a custodial third party. Prefer self-hosted nodes (see /btc:node-install, /ln:node-install) over trusting a remote service for anything beyond public chain data.",
@@ -119,9 +122,8 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
   limits = { ...DEFAULT_LIMITS, ...limits };
   signal ??= context?.signal;
   context = createRunContext({ ...context, signal });
-  // Read-only investigations cannot delegate or create invoices, even when a
-  // legacy adapter labels such operations as non-mutating.
-  const available = readOnly ? tools.filter(t => !isMutating(t) && !["subagent", "ln_invoice_create"].includes(t.name)) : tools;
+  // Read-only investigations only get tools whose effect is "read", and never delegate.
+  const available = readOnly ? tools.filter(t => isReadOnlyTool(t) && t.name !== "subagent") : tools;
   const schemas = available.map(t => ({ name: t.name, description: t.description || t.name, parameters: t.parameters || { type: "object", properties: {} } }));
   const started = performance.now();
   let outcome = "error";
@@ -174,11 +176,13 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
           // Keep financial requests fail-closed even when a coding profile does
           // not expose the wallet tool at all. This avoids turning an accidental
           // payment request into a capability-discovery oracle.
-          if (!tool && /^(wallet_send|btc_broadcast|bitcoin_rpc|ln_invoice_pay|taproot_asset_send|cashu_(melt|send|pay_request)|cj_wallet_drain)$/.test(tc.name)) throw new Error("tool call denied by the user");
+          if (!tool && VALUE_MOVING_TOOL_NAMES.has(tc.name)) throw new Error("tool call denied by the user");
           if (!tool) throw new Error(`unknown or unavailable tool "${tc.name}"`);
           validateArgs(tool, tc.args ?? {});
           state.totalToolCalls++;
-          if (isMutating(tool) && hooks.approve) {
+          if (isMutating(tool)) {
+            // Fail closed: a run without an approval handler cannot change state.
+            if (typeof hooks.approve !== "function") { toolOutcome = "denied"; throw new Error("tool call denied: this run has no approval handler for state-changing tools"); }
             observe(context, "approval.requested", publicTool);
             let approved = false;
             try { approved = await awaitApproval(() => hooks.approve(tc, tool, { signal }), signal) === true; }
@@ -195,7 +199,7 @@ export async function runAgent({ target, messages, system, tools, hooks = {}, li
           if (signal?.aborted) toolOutcome = "cancelled";
           result = `ERROR: ${signal?.aborted ? "cancelled; inspect state before retrying" : err.message}`;
         }
-        results[i] = formatResult(result, limits.maxResultChars);
+        results[i] = redactSecrets(formatResult(result, limits.maxResultChars));
         observe(context, "tool.finished", { ...publicTool, outcome: toolOutcome, durationMs: performance.now() - toolStarted });
         await hooks.onToolEnd?.(tc, results[i], { outcome: toolOutcome, text: results[i] });
       };

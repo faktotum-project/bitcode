@@ -21,6 +21,18 @@ export function isLocalProvider(p) {
   }
 }
 
+// Locality decisions (Desktop's local-only mode, privacy labels) need more
+// than a `local: true` label: the endpoint itself must be this machine.
+export function isLoopbackProvider(p) {
+  if (!isLocalProvider(p)) return false;
+  try {
+    const host = new URL(p.baseURL).hostname;
+    return LOOPBACK.has(host) || /^127(?:\.\d{1,3}){3}$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
 export const isOllama = (name, p) => name === "ollama" || p.discovery === "ollama" || /:11434(\/|$)/.test(p.baseURL || "");
 
 async function getJSON(url, timeoutMs, signal, apiKey) {
